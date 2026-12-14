@@ -177,7 +177,11 @@ A signed release build reads its keystore from a properties file outside the rep
   validator's withdraw authority, inflation rewards, epoch timing, all read from Solana JSON-RPC on the phone.
 
 ## Screenshots
-_(2–4 screenshots from a Seeker: validator rug report, stake report, unstake review, alert.)_
+Taken on a Solana Seeker (mainnet, 15 Dec 2026).
+
+| Live commission rug detected | Sign to verify (MWA) | Stake report + unstake |
+|---|---|---|
+| <img src="screenshots/Screenshot_3.png" width="260"> | <img src="screenshots/Screenshot_1.png" width="260"> | <img src="screenshots/Screenshot_2.png" width="260"> |
 
 ## What was built during the hackathon
 Everything in this repository was written from 5 Dec 2026 onward. It started as a stake-health research
