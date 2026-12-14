@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive icon foreground: green shield with a check mark (inside the 66dp safe zone). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#14F195"
+        android:pathData="M54,27 L77,35.5 L77,53 C77,67.5 67.5,77.5 54,82 C40.5,77.5 31,67.5 31,53 L31,35.5 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#0E1014"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M43,54.5 L51,62.5 L66,46" />
+</vector>

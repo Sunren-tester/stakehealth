@@ -1,0 +1,529 @@
+package app.stakehealth.seeker.ui
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import app.stakehealth.seeker.core.Base58
+import app.stakehealth.seeker.core.StakeAccount
+import app.stakehealth.seeker.core.UnstakeGate
+import app.stakehealth.seeker.core.WalletProof
+import app.stakehealth.seeker.core.WatchEntry
+import app.stakehealth.seeker.core.WatchKind
+import app.stakehealth.seeker.core.WatchLogic
+import app.stakehealth.seeker.core.WatchState
+import app.stakehealth.seeker.data.CheckResult
+import app.stakehealth.seeker.data.Confirmation
+import app.stakehealth.seeker.data.DeactivatePlan
+import app.stakehealth.seeker.data.StakeTxSource
+import app.stakehealth.seeker.data.MemoryWatchStore
+import app.stakehealth.seeker.data.WatchSeed
+import app.stakehealth.seeker.data.WatchStore
+import app.stakehealth.seeker.data.DEFAULT_RPC_URL
+import app.stakehealth.seeker.data.Report
+import app.stakehealth.seeker.data.ReportSource
+import app.stakehealth.seeker.data.Step
+import app.stakehealth.seeker.data.ValidatorReport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Persistent settings: recent addresses and the RPC URL. */
+interface SettingsStore {
+    var recent: List<String>
+    var rpcUrl: String
+}
+
+class PrefsSettingsStore(context: Context) : SettingsStore {
+    private val p = context.applicationContext.getSharedPreferences("stakehealth", Context.MODE_PRIVATE)
+    override var recent: List<String>
+        get() = p.getString(KEY_RECENT, "").orEmpty().split('\n').filter { it.isNotBlank() }
+        set(v) = p.edit().putString(KEY_RECENT, v.joinToString("\n")).apply()
+    override var rpcUrl: String
+        get() = p.getString(KEY_RPC, null) ?: DEFAULT_RPC_URL
+        set(v) = p.edit().putString(KEY_RPC, v).apply()
+
+    private companion object {
+        const val KEY_RECENT = "recent"
+        const val KEY_RPC = "rpc_url"
+    }
+}
+
+sealed interface Screen {
+    data object Home : Screen
+    data object Report : Screen
+    data class Validator(val vote: String) : Screen
+    data object Settings : Screen
+
+    /** Review / sign / track the "Unstake (deactivate)" transaction for [stakeAccount]. */
+    data class Unstake(val stakeAccount: String) : Screen
+}
+
+/** Ordered progress lines; a later step of the same kind replaces the earlier one in place. */
+data class Progress(val steps: List<Step> = emptyList()) {
+    operator fun plus(s: Step): Progress {
+        val i = steps.indexOfFirst { it::class == s::class }
+        if (i < 0) return Progress(steps + s)
+        val old = steps[i]
+        // History updates arrive from parallel coroutines; never move backwards.
+        if (old is Step.ValidatorHistory && s is Step.ValidatorHistory && s.done < old.done) return this
+        return Progress(steps.toMutableList().also { it[i] = s })
+    }
+
+    /** 0..1 when the validator history phase is under way, else null (indeterminate). */
+    val fraction: Float?
+        get() = steps.filterIsInstance<Step.ValidatorHistory>().firstOrNull()
+            ?.takeIf { it.total > 0 }?.let { it.done.toFloat() / it.total }
+}
+
+sealed interface ReportState {
+    data object Idle : ReportState
+    data class Loading(val wallet: String, val progress: Progress = Progress()) : ReportState
+    data class Ready(
+        val report: Report,
+        /** Non-null while a refresh runs (the old report stays on screen). */
+        val refreshing: Progress? = null,
+        val refreshError: Failure? = null,
+    ) : ReportState
+    data class Failed(val wallet: String, val failure: Failure) : ReportState
+
+    /** The address entered was a vote account: a validator report, shown on [Screen.Validator]. */
+    data class ValidatorReady(
+        val validator: ValidatorReport,
+        val refreshing: Progress? = null,
+        val refreshError: Failure? = null,
+    ) : ReportState
+}
+
+data class UiState(
+    val stack: List<Screen> = listOf(Screen.Home),
+    val addressInput: String = "",
+    val addressInvalid: Boolean = false,
+    val recent: List<String> = emptyList(),
+    val rpcUrl: String = DEFAULT_RPC_URL,
+    val rpcInput: String = DEFAULT_RPC_URL,
+    val rpcInvalid: Boolean = false,
+    val rpcSaved: Boolean = false,
+    val report: ReportState = ReportState.Idle,
+    val watch: WatchState = WatchState(),
+    /** Set when the user tried to watch a sixth address. */
+    val watchLimitHit: Boolean = false,
+    val walletError: WalletError? = null,
+    /** Public key returned by MWA authorize; null until the user connects a wallet. */
+    val connectedWallet: String? = null,
+    val proof: ProofState = ProofState.None,
+    val unstake: UnstakeState = UnstakeState.Idle,
+) {
+    val screen: Screen get() = stack.last()
+}
+
+enum class WalletError { NO_WALLET, FAILED }
+
+/** The wallet app, reached over Mobile Wallet Adapter. Only these two signing requests exist in the app. */
+interface WalletSigner {
+    /** `signMessagesDetached` of [message] by [wallet]; returns the 64-byte signature. */
+    suspend fun signMessage(wallet: String, message: ByteArray): ByteArray
+
+    /** `signAndSendTransactions` of one [transaction] by [wallet]; returns the Base58 transaction signature. */
+    suspend fun signAndSend(wallet: String, transaction: ByteArray): String
+}
+
+/** "Verify wallet" (sign-message) flow. */
+sealed interface ProofState {
+    data object None : ProofState
+
+    /** [message] is exactly what will be signed (shown before the wallet opens). */
+    data class Ready(val wallet: String, val message: String) : ProofState
+    data class Signing(val wallet: String, val message: String) : ProofState
+    data class Verified(val wallet: String, val message: String, val signature: String, val shortSignature: String) : ProofState
+    data class Failed(val wallet: String, val message: String, val reason: String) : ProofState
+}
+
+/** "Unstake (deactivate)" transaction flow. */
+sealed interface UnstakeState {
+    data object Idle : UnstakeState
+    data class Preparing(val stakeAccount: String) : UnstakeState
+
+    /** Simulated; [plan] holds exactly what the wallet will be asked to sign. Signing only if simulation passed. */
+    data class Review(val plan: DeactivatePlan) : UnstakeState
+    data class Signing(val plan: DeactivatePlan) : UnstakeState
+    data class Confirming(val plan: DeactivatePlan, val signature: String) : UnstakeState
+    data class Done(val plan: DeactivatePlan, val signature: String, val outcome: Confirmation) : UnstakeState
+    data class Failed(val stakeAccount: String, val reason: String) : UnstakeState
+}
+
+/**
+ * Holds all screen state (survives rotation). [sourceFor] builds a [ReportSource] for an RPC URL;
+ * report building runs on [work] so large JSON parsing stays off the main thread.
+ */
+class StakeHealthViewModel(
+    private val sourceFor: (rpcUrl: String) -> ReportSource,
+    private val store: SettingsStore,
+    private val work: CoroutineDispatcher = Dispatchers.Default,
+    private val watch: WatchStore = MemoryWatchStore(),
+    /** Builds/simulates/tracks the deactivate transaction for an RPC URL (null: flow unavailable). */
+    private val txFor: ((rpcUrl: String) -> StakeTxSource)? = null,
+    private val nonce: () -> String = { WalletProof.newNonce() },
+    /** A review older than this gets a fresh blockhash and simulation before the wallet opens. */
+    private val planMaxAgeMs: Long = 30_000,
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** Called with "is anything watched" after the watch list changes (schedules the worker). */
+    private val onWatchChanged: (Boolean) -> Unit = {},
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(
+        store.rpcUrl.let { UiState(recent = store.recent, rpcUrl = it, rpcInput = it, watch = watch.state) },
+    )
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private var job: Job? = null
+    private val generation = AtomicInteger()
+
+    fun onAddressChange(s: String) = _state.update { it.copy(addressInput = s.trim(), addressInvalid = false) }
+
+    /** Validates [address] (default: the input field); on success opens the report and starts loading. */
+    fun check(address: String = _state.value.addressInput) {
+        val a = address.trim()
+        if (!Format.isValidAddress(a)) {
+            _state.update { it.copy(addressInput = a, addressInvalid = true) }
+            return
+        }
+        val recent = Format.addRecent(store.recent, a)
+        store.recent = recent
+        _state.update {
+            it.copy(
+                addressInput = a, addressInvalid = false, recent = recent,
+                stack = listOf(Screen.Home, Screen.Report),
+            )
+        }
+        load(a, refresh = false)
+    }
+
+    /** Re-runs the current address; keeps the shown report while refreshing. */
+    fun refresh() {
+        when (val r = _state.value.report) {
+            is ReportState.Ready -> load(r.report.wallet, refresh = true)
+            is ReportState.ValidatorReady -> load(r.validator.validator.vote, refresh = true)
+            is ReportState.Failed -> load(r.wallet, refresh = false)
+            else -> Unit
+        }
+    }
+
+    fun retry() = refresh()
+
+    /** Mobile Wallet Adapter returned [address] (Base58): check it like a typed address. */
+    fun onWalletConnected(address: String) {
+        _state.update {
+            it.copy(
+                walletError = null,
+                connectedWallet = address,
+                proof = if ((it.proof as? ProofState.Verified)?.wallet == address) it.proof else ProofState.None,
+            )
+        }
+        check(address)
+    }
+
+    /** True when the connected wallet may deactivate [stake] (it is the stake authority and the stake is active). */
+    fun canUnstake(stake: StakeAccount): Boolean =
+        txFor != null && UnstakeGate.canDeactivate(stake, _state.value.connectedWallet)
+
+    /** Sign the shown proof message with the wallet and verify the Ed25519 signature on the device. */
+    fun verifyWallet(signer: WalletSigner) {
+        val p = _state.value.proof
+        val (wallet, message) = when (p) {
+            is ProofState.Ready -> p.wallet to p.message
+            is ProofState.Failed -> p.wallet to p.message
+            else -> return
+        }
+        if (wallet != _state.value.connectedWallet) return
+        _state.update { it.copy(proof = ProofState.Signing(wallet, message)) }
+        viewModelScope.launch {
+            val next = try {
+                val sig = signer.signMessage(wallet, message.toByteArray(Charsets.UTF_8))
+                if (WalletProof.verify(wallet, message, sig)) {
+                    ProofState.Verified(wallet, message, Base58.encode(sig), WalletProof.shortSignature(sig))
+                } else {
+                    ProofState.Failed(wallet, message, "The signature does not match this wallet's public key.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ProofState.Failed(wallet, message, e.message ?: e.javaClass.simpleName)
+            }
+            _state.update { it.copy(proof = next) }
+            if (next is ProofState.Verified) markVerified(wallet)
+        }
+    }
+
+    /** A verified wallet is added to the watch list (stake alerts) and marked verified. */
+    private fun markVerified(wallet: String) {
+        val report = (_state.value.report as? ReportState.Ready)?.report?.takeIf { it.wallet == wallet }
+        var full = false
+        val next = watch.update { cur ->
+            val e = cur.entry(wallet)
+            when {
+                e != null -> cur.copy(entries = cur.entries.map { if (it.address == wallet) it.copy(verified = true) else it })
+                report != null -> WatchLogic.add(cur, WatchSeed.newWallet(report).copy(verified = true)) ?: cur.also { full = true }
+                else -> cur
+            }
+        }
+        _state.update { it.copy(watch = next, watchLimitHit = full) }
+        if (!full) onWatchChanged(next.entries.isNotEmpty())
+    }
+
+    /** Opens the unstake review for [stakeAccount]: re-reads it, builds the transaction and simulates it. */
+    fun openUnstake(stakeAccount: String) {
+        val wallet = _state.value.connectedWallet ?: return
+        val tx = txFor?.invoke(_state.value.rpcUrl) ?: return
+        _state.update { it.copy(unstake = UnstakeState.Preparing(stakeAccount), stack = it.stack + Screen.Unstake(stakeAccount)) }
+        viewModelScope.launch {
+            val next = try {
+                UnstakeState.Review(withContext(work) { tx.prepareDeactivate(wallet, stakeAccount) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                UnstakeState.Failed(stakeAccount, e.message ?: e.javaClass.simpleName)
+            }
+            _state.update { if ((it.unstake as? UnstakeState.Preparing)?.stakeAccount == stakeAccount) it.copy(unstake = next) else it }
+        }
+    }
+
+    /**
+     * User confirmed the review: refresh the blockhash and simulation if the review is stale, then ask the
+     * wallet to sign and send, then poll for confirmation. Refuses when the simulation failed.
+     */
+    fun confirmUnstake(signer: WalletSigner) {
+        val review = _state.value.unstake as? UnstakeState.Review ?: return
+        if (!review.plan.canSign) return
+        val tx = txFor?.invoke(_state.value.rpcUrl) ?: return
+        _state.update { it.copy(unstake = UnstakeState.Signing(review.plan)) }
+        viewModelScope.launch {
+            try {
+                var plan = review.plan
+                if (clock() - plan.createdAtMs > planMaxAgeMs) {
+                    plan = withContext(work) { tx.prepareDeactivate(plan.wallet, plan.stakeAccount) }
+                    if (!plan.canSign) {
+                        _state.update { it.copy(unstake = UnstakeState.Review(plan)) }
+                        return@launch
+                    }
+                    _state.update { it.copy(unstake = UnstakeState.Signing(plan)) }
+                }
+                val sig = signer.signAndSend(plan.wallet, plan.transaction)
+                _state.update { it.copy(unstake = UnstakeState.Confirming(plan, sig)) }
+                val outcome = withContext(work) { tx.awaitConfirmation(sig) }
+                _state.update { it.copy(unstake = UnstakeState.Done(plan, sig, outcome)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(unstake = UnstakeState.Failed(review.plan.stakeAccount, e.message ?: e.javaClass.simpleName)) }
+            }
+        }
+    }
+
+    fun onWalletError(e: WalletError) = _state.update { it.copy(walletError = e) }
+
+    fun isWatched(address: String): Boolean = _state.value.watch.entry(address) != null
+
+    /** Watch / stop watching the wallet of the shown report. */
+    fun toggleWatchWallet() {
+        val r = (_state.value.report as? ReportState.Ready)?.report ?: return
+        toggleWatch(r.wallet) { WatchSeed.newWallet(r) }
+    }
+
+    /** Watch / stop watching validator [vote] (from a wallet report or a direct validator check). */
+    fun toggleWatchValidator(vote: String) {
+        val (entry, slot) = when (val r = _state.value.report) {
+            is ReportState.Ready -> r.report.validators.firstOrNull { it.vote == vote } to r.report.absoluteSlot
+            is ReportState.ValidatorReady -> r.validator.validator.takeIf { it.vote == vote } to r.validator.absoluteSlot
+            else -> null to 0L
+        }
+        if (entry == null) return
+        toggleWatch(vote) { WatchSeed.newValidator(entry, slot) }
+    }
+
+    fun dismissWatchLimit() = _state.update { it.copy(watchLimitHit = false) }
+
+    private fun toggleWatch(address: String, seed: () -> WatchEntry) {
+        var full = false
+        val next = watch.update { cur ->
+            if (cur.entry(address) != null) {
+                WatchLogic.remove(cur, address)
+            } else {
+                WatchLogic.add(cur, seed()) ?: cur.also { full = true }
+            }
+        }
+        _state.update { it.copy(watch = next, watchLimitHit = full) }
+        if (!full) onWatchChanged(next.entries.isNotEmpty())
+    }
+
+    /** A fresh report for a watched address re-seeds its baseline (and counts the streak for wallets). */
+    private fun refreshWatch(res: CheckResult) {
+        val next = watch.update { cur ->
+            when (res) {
+                is CheckResult.Wallet -> {
+                    val e = cur.entry(res.report.wallet)?.takeIf { it.kind == WatchKind.WALLET } ?: return@update cur
+                    val n = WatchSeed.refresh(e, res.report)
+                    cur.copy(entries = cur.entries.map { if (it.address == n.address) n else it })
+                }
+                is CheckResult.Vote -> {
+                    val v = res.validator
+                    val e = cur.entry(v.validator.vote) ?: return@update cur
+                    val n = e.copy(validators = mapOf(v.validator.vote to WatchSeed.validator(v.validator, v.absoluteSlot)))
+                    cur.copy(entries = cur.entries.map { if (it.address == n.address) n else it })
+                }
+            }
+        }
+        _state.update { it.copy(watch = next) }
+    }
+
+    fun openValidator(vote: String) = push(Screen.Validator(vote))
+
+    fun openSettings() {
+        _state.update { it.copy(rpcInput = it.rpcUrl, rpcInvalid = false, rpcSaved = false) }
+        push(Screen.Settings)
+    }
+
+    /** Pops one screen; returns false when already at Home (let the system handle back). */
+    fun back(): Boolean {
+        val s = _state.value
+        if (s.stack.size <= 1) return false
+        // Leaving the loaded/loading address for Home stops any work for it.
+        if (s.stack.size == 2) cancelLoad()
+        val leaving = s.screen
+        _state.update { it.copy(stack = it.stack.dropLast(1)) }
+        if (leaving is Screen.Unstake) {
+            val done = s.unstake as? UnstakeState.Done
+            // Signing / confirming keep running (their result stays visible if reopened); other states reset.
+            if (s.unstake !is UnstakeState.Signing && s.unstake !is UnstakeState.Confirming) {
+                _state.update { it.copy(unstake = UnstakeState.Idle) }
+            }
+            if (done?.outcome == Confirmation.Confirmed) refresh()
+        }
+        return true
+    }
+
+    fun onRpcInputChange(s: String) = _state.update { it.copy(rpcInput = s, rpcInvalid = false, rpcSaved = false) }
+
+    fun saveRpc() {
+        val url = _state.value.rpcInput.trim()
+        if (!Format.isValidRpcUrl(url)) {
+            _state.update { it.copy(rpcInvalid = true, rpcSaved = false) }
+            return
+        }
+        store.rpcUrl = url
+        _state.update { it.copy(rpcUrl = url, rpcInput = url, rpcInvalid = false, rpcSaved = true) }
+    }
+
+    fun resetRpc() {
+        _state.update { it.copy(rpcInput = DEFAULT_RPC_URL) }
+        saveRpc()
+    }
+
+    private fun push(s: Screen) = _state.update { it.copy(stack = it.stack + s) }
+
+    private fun cancelLoad() {
+        generation.incrementAndGet()
+        job?.cancel()
+        job = null
+        _state.update { st ->
+            when (val r = st.report) {
+                is ReportState.Loading -> st.copy(report = ReportState.Idle)
+                is ReportState.Ready -> st.copy(report = r.copy(refreshing = null))
+                is ReportState.ValidatorReady -> st.copy(report = r.copy(refreshing = null))
+                else -> st
+            }
+        }
+    }
+
+    private fun load(wallet: String, refresh: Boolean) {
+        job?.cancel()
+        val gen = generation.incrementAndGet()
+        _state.update { st ->
+            val cur = st.report
+            st.copy(
+                report = when {
+                    refresh && cur is ReportState.Ready -> cur.copy(refreshing = Progress(), refreshError = null)
+                    refresh && cur is ReportState.ValidatorReady -> cur.copy(refreshing = Progress(), refreshError = null)
+                    else -> ReportState.Loading(wallet)
+                },
+            )
+        }
+        val source = sourceFor(_state.value.rpcUrl)
+        job = viewModelScope.launch {
+            val result = try {
+                Result.success(
+                    withContext(work) {
+                        source.check(wallet) { step -> if (generation.get() == gen) _state.update { it.withStep(step) } }
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            if (generation.get() != gen) return@launch
+            result.getOrNull()?.let(::refreshWatch)
+            _state.update { st ->
+                result.fold(
+                    onSuccess = { res ->
+                        when (res) {
+                            is CheckResult.Wallet -> st.copy(
+                                report = ReportState.Ready(res.report),
+                                stack = if (refresh) st.stack else listOf(Screen.Home, Screen.Report),
+                                proof = proofFor(st, res.report),
+                            )
+                            // A vote account opens the validator screen directly.
+                            is CheckResult.Vote -> st.copy(
+                                report = ReportState.ValidatorReady(res.validator),
+                                stack = if (refresh) st.stack else listOf(Screen.Home, Screen.Validator(res.validator.validator.vote)),
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        val f = Texts.failureOf(e)
+                        when (val cur = st.report) {
+                            is ReportState.Ready -> st.copy(report = cur.copy(refreshing = null, refreshError = f))
+                            is ReportState.ValidatorReady -> st.copy(report = cur.copy(refreshing = null, refreshError = f))
+                            else -> st.copy(report = ReportState.Failed(wallet, f))
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** A fresh proof message once the connected wallet's report (and so the epoch) is known. */
+    private fun proofFor(st: UiState, r: Report): ProofState {
+        val w = st.connectedWallet ?: return st.proof
+        if (r.wallet != w) return st.proof
+        return when (val p = st.proof) {
+            is ProofState.Verified, is ProofState.Signing -> if (p.walletOf() == w) p else ready(w, r.epoch)
+            is ProofState.Ready -> if (p.wallet == w) p else ready(w, r.epoch)
+            else -> ready(w, r.epoch)
+        }
+    }
+
+    private fun ready(wallet: String, epoch: Long) = ProofState.Ready(wallet, WalletProof.message(wallet, epoch, nonce()))
+
+    private fun ProofState.walletOf(): String? = when (this) {
+        is ProofState.Ready -> wallet
+        is ProofState.Signing -> wallet
+        is ProofState.Verified -> wallet
+        is ProofState.Failed -> wallet
+        ProofState.None -> null
+    }
+
+    private fun UiState.withStep(step: Step): UiState = when (val r = report) {
+        is ReportState.Loading -> copy(report = r.copy(progress = r.progress + step))
+        is ReportState.Ready -> if (r.refreshing != null) copy(report = r.copy(refreshing = r.refreshing + step)) else this
+        is ReportState.ValidatorReady -> if (r.refreshing != null) copy(report = r.copy(refreshing = r.refreshing + step)) else this
+        else -> this
+    }
+}

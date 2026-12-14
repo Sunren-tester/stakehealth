@@ -1,1 +1,200 @@
-# stakehealth
+# Stake Health
+
+An Android app for the Solana Seeker phone that answers one question: **is your staked SOL actually earning?**
+It reads your stake accounts and your liquid staking tokens (LSTs) straight from the chain, scores each validator,
+and warns you before a validator takes your rewards. Built for the "Long Tail: Seeker Mobile Apps with CoinGecko
+Data" hackathon (Superteam Earn).
+
+**Download:** the signed APK is attached to the latest [GitHub release](../../releases).
+
+Package `app.stakehealth.seeker`. No keys in the app, no backend. The wallet signs
+only in two flows the user starts, and the app shows exactly what will be signed before each.
+
+## The problem
+
+Wallets show a validator's commission as it is *right now*. The validator's withdraw authority can change it at any
+time, and rewards are paid at the epoch boundary, so the number in a wallet can differ from the one that applied.
+
+**Evidence from mainnet (measured by the authors, all on-chain and verifiable):**
+
+- Validator [`5AC692sp...`](https://solscan.io/account/5AC692spnjbegP7ttCXJEzUe8S81sLYsqJd8Ae6Zv1xU) sets its
+  commission to 100% about 13 hours before each epoch ends, and back to 0% about 3 minutes after the next epoch
+  starts. The raise and lower transactions are signed by its withdraw authority
+  [`mAjUnn5g...`](https://solscan.io/account/mAjUnn5gtF4wWkMMRSKpaYntZmdFas9eRVGs8Uxr9uu).
+- This repeats every epoch since at least 2026-11-16.
+- Its 214 delegated stake accounts received 0 inflation rewards in epochs 1106 and 1107.
+- Wallets show this validator at 0%.
+- Separately, 66 validators sit openly at 100% commission, with 9,850 delegated stake accounts.
+
+Stake Health checks the commission *history*.
+
+## Features
+- **Check any address.** Paste a wallet to see its stake accounts, or paste a validator vote address to check that
+  validator alone. No wallet app is needed for this.
+- **Connect wallet (MWA).** One authorize call reads your public key. Connecting signs nothing.
+- **Verify wallet (MWA sign message).** After connecting, the report shows the exact text
+  `Stake Health: I own <pubkey>. Enable stake alerts. Epoch <n>. Nonce <random>`. "Sign to verify this wallet"
+  sends it to `signMessagesDetached`. The app checks the Ed25519 signature on the device (BouncyCastle
+  `Ed25519Signer`) and shows "Verified ✓" with a short signature. The wallet is then added to stake alerts and
+  marked verified. Works with any wallet, including Solana Mobile's Fake Wallet.
+- **Leave this validator (MWA sign and send).** On a stake account where the connected wallet is the stake
+  authority (`staker`) and the stake is delegated and not deactivating, "Unstake (deactivate)" builds a legacy
+  transaction with one Stake program `Deactivate` instruction (`core/StakeTx.kt`). It uses a fresh blockhash and
+  runs `simulateTransaction` (`sigVerify=false`, `replaceRecentBlockhash=true`). A review screen explains it in
+  plain English and lists the program, instruction, accounts, fee payer, blockhash and message hash. Signing is
+  blocked if the simulation fails. A review older than 30 s is rebuilt and re-simulated before the wallet opens.
+  After `signAndSendTransactions`, the app polls `getSignatureStatuses` until confirmed (60 s timeout) and links
+  the transaction on Solscan.
+- **Rewards lost (estimate).** For stake at a rugging validator (one epoch per rug cycle), or with no reward last
+  epoch: stake × staker inflation rate (`getInflationRate().validator`) ÷ staked share of supply (sum of
+  `activatedStake` / `getSupply().total`) × epoch length in years (slots × measured slot time / 365.25 days) ×
+  epochs lost. Shown as "≈ X SOL ≈ $Y lost in the last N epochs (estimate; price: CoinGecko)".
+- **Per-stake-account health score (0-100)** with plain-language flags: offline validator, weak voting, commission
+  raised, high commission, no reward paid last epoch, one of the largest validators, not earning.
+- **Commission rug detector.** Reads the validator's withdraw authority from its vote account, then the
+  authority's recent transactions, and finds raise-before / lower-after-the-epoch-boundary cycles. Verdicts: none,
+  warning, systematic, active.
+- **Validator detail.** Commission timeline with rug pairs highlighted, and Solscan links.
+- **LST exit check.** For LSTs in the wallet: price in SOL, USD value, top pool and an *estimated* exit price impact.
+- **Watch list (up to 5 addresses).** An hourly background check posts local notifications when a validator goes
+  offline, raises its commission (with "rug pattern, rewards paid in ~X h" when the raise is late in the epoch), or
+  when the rug verdict turns active. Alerts are deduplicated per validator, epoch and kind.
+- **Epoch card and healthy streak.** "Epoch N, ends in ~X h", plus a counter of consecutive epochs in which every
+  earning stake account of a watched wallet scored 80 or more.
+
+## How CoinGecko data is used
+
+| Data | Source | Use |
+|---|---|---|
+| SOL/USD | CoinGecko `simple/price` (keyless) | USD totals for stake and holdings |
+| Token price, symbol, name | GeckoTerminal `tokens/multi` (keyless) | Identify LSTs among the wallet's tokens |
+| LST price in SOL, pool list and reserves | GeckoTerminal token pools (keyless) | Price in SOL from the largest SOL pool; pool liquidity |
+
+A token counts as an LST if its price in SOL is between 1.0 and 2.5.
+
+**Exit-impact figure is an estimate.** It models the top SOL pool as a constant-product pool whose SOL side is half
+of the pool's USD reserve and computes `value / (reserve/2 + value)`. It ignores fees, concentrated liquidity, other
+pools and aggregator routing, so the real impact can be lower or higher. The UI labels it "(estimate)" and flags an
+exit as risky when the estimate exceeds 1% or no pool liquidity data exists. It is not a quote.
+
+Attribution (CoinGecko attribution guide): every place that shows a CoinGecko price (USD totals, LST section,
+rewards-lost estimate) has a tappable "Price data by CoinGecko" link to https://www.coingecko.com. Every LST card
+has "Pool data: GeckoTerminal by CoinGecko". Settings credits CoinGecko, GeckoTerminal and Solana JSON-RPC. All
+endpoints are keyless, and the APK contains no API key.
+
+## Health score rules
+
+Applied per stake account (`core/Health.kt`; a port of our Rust research prototype's `assess`).
+Integers only.
+
+| Situation | Result |
+|---|---|
+| Not delegated / fully deactivated | No score ("not earning") |
+| Validator not in current validator list | Score 0 |
+| Validator delinquent (offline) | Score 0 |
+| Otherwise | Start at 100, then subtract below, clamp to 0-100 |
+| Credits per SOL last epoch below 95% of the median | minus (95 - pct) x 2, capped at 40 |
+| Commission higher than at the last reward | minus 30 |
+| Commission 50% or more | minus 30 |
+| Fully active last epoch but no reward paid (skipped while rewards cannot be read) | minus 20 |
+| Validator is in the superminority (smallest set of top validators holding over 1/3 of stake) | minus 10 |
+
+Activating and deactivating accounts get an informational flag, no penalty.
+
+**Rug adjustment** (`core/RugScore.kt`): verdict SYSTEMATIC or ACTIVE caps the score at 10. Verdict WARNING
+subtracts 30. NONE changes nothing.
+
+**Rug verdict** (`core/RugDetector.kt`): a cycle is a commission raise in epoch N followed by a lower in epoch N+1
+within the first 100,000 slots (23.1% of an epoch). One cycle is WARNING, two or more is SYSTEMATIC. ACTIVE means
+the latest change is a raise in the current epoch with no lowering yet.
+
+**Healthy streak:** +1 per new epoch in which every earning stake account scores 80 or more, otherwise reset to 0.
+
+## Privacy and safety
+- No private keys are ever handled. All signing happens in the wallet app over MWA.
+- The app asks for exactly two kinds of signature, each started by the user after the full content is shown:
+  the verify-wallet message, and the simulated Stake `Deactivate` transaction. Nothing else is ever sent to the
+  wallet. No durable nonces, and nothing is pre-signed.
+- No server and no Firebase. Nothing is sent anywhere except the data APIs below.
+- Network calls go from the phone to the Solana JSON-RPC (default `https://api.mainnet-beta.solana.com`,
+  configurable in Settings) and to keyless CoinGecko / GeckoTerminal endpoints.
+- The RPC URL (which may contain a private API key) stays on the phone, and URLs are never included in logs or
+  error messages.
+- Permissions: `INTERNET`, `POST_NOTIFICATIONS` (plus what WorkManager adds).
+
+## Architecture
+
+```
+ Seeker phone (everything runs here)
+ +---------------------------------------------------------+
+ | ui/ (Compose): Home, Report, Validator, Settings, epoch |
+ |        |                        ^                       |
+ |        v                        | local notifications   |
+ | ViewModel                 watch/ (WorkManager, hourly)  |
+ |        |                        |                       |
+ |        v                        v                       |
+ | data/ Repository, SolanaRpc, CoinGecko                  |
+ |        |                                                |
+ |        v                                                |
+ | core/ (pure Kotlin, unit-tested): Health, RugScore,     |
+ |   RugDetector, CommissionHistory, Accounts, Watch       |
+ +--------|----------------------------|-------------------+
+          v                            v
+   Solana public RPC            CoinGecko / GeckoTerminal
+   (configurable)               (keyless)
+```
+
+## Setup, build and test
+Requirements: JDK 17 and the Android SDK (platform 35, build-tools 35). No API keys are needed;
+`.env.example` lists the only optional settings.
+
+```
+export ANDROID_HOME=~/android-sdk          # your SDK path
+./gradlew :app:assembleDebug :app:testDebugUnitTest
+```
+
+The debug APK is written to `app/build/outputs/apk/debug/`. Live tests that call the real public RPC and
+CoinGecko are skipped by default. To run them:
+
+```
+STAKEHEALTH_LIVE=1 ./gradlew :app:testDebugUnitTest
+```
+
+A signed release build reads its keystore from a properties file outside the repo
+(`STAKEHEALTH_KEYSTORE_PROPERTIES=/path/keystore.properties ./gradlew :app:assembleRelease`).
+
+## How Solana Mobile is used
+- **Mobile Wallet Adapter** (`com.solanamobile:mobile-wallet-adapter-clientlib-ktx`, the library the official Kotlin
+  template wires up): *Connect wallet* (authorize, read the public key), *Sign to verify this wallet*
+  (`signMessagesDetached`, verified on the device with Ed25519), and *Unstake (deactivate)*
+  (`signAndSendTransactions` of a Stake program Deactivate transaction that is simulated and explained first).
+  On a Seeker the wallet is Seed Vault; any MWA wallet works, including Solana Mobile's Fake Wallet for testing.
+- **Phone-only features:** local push notifications from an hourly background check (WorkManager) that warn
+  as soon as a validator raises its commission (for the rug pattern we found, ~13 h before rewards are paid),
+  plus a healthy-epoch streak.
+- **On-chain data:** stake and vote accounts decoded from raw bytes, commission-change transactions of the
+  validator's withdraw authority, inflation rewards, epoch timing, all read from Solana JSON-RPC on the phone.
+
+## Screenshots
+_(2–4 screenshots from a Seeker: validator rug report, stake report, unstake review, alert.)_
+
+## What was built during the hackathon
+Everything in this repository was written from 5 Dec 2026 onward. It started as a stake-health research
+prototype in Rust (not included) on 5 Dec; the Android app was built 7–15 Dec. We did not scaffold it with
+`npx solana-mobile create` (our build machine has no Node and the current Kotlin template needs a newer
+toolchain), so the project uses its own Gradle setup with the same official MWA client library.
+
+## Limitations
+- **Speed.** The free public RPC is rate-limited. A full check takes about 30 s, and up to a minute under load. On
+  the public RPC `getTransaction` calls are paced at about one per second. A private RPC (Settings) is much faster.
+- **History depth.** Rug detection reads only the last 25 transactions of the withdraw authority. If the oldest
+  change in that window has an unknown previous value, it counts as a raise only when the next change lowers it.
+- **Reward data.** Public RPC nodes prune old epochs, and right after an epoch starts last-epoch rewards cannot be
+  read; the "no reward" rule is skipped then.
+- **Wallets with more than 200 stake accounts** are refused (they look like stake pools or custodians).
+- **Background alerts** use WorkManager, which is not exact. Doze can delay checks by tens of minutes; the 13 hour
+  warning window absorbs this. Alerts are checked hourly, not instantly.
+- A low score is a prompt to look, not proof of intent.
+
+## License
+MIT. See `LICENSE`.

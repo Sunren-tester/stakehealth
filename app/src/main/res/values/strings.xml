@@ -1,0 +1,209 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Stake Health</string>
+
+    <!-- Common -->
+    <string name="action_back">Back</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_edit_address">Change address</string>
+    <string name="sol_amount">%1$s SOL</string>
+
+    <!-- Home -->
+    <string name="home_tagline">Is your staked SOL actually earning?</string>
+    <string name="home_address_label">Wallet or validator vote account</string>
+    <string name="home_address_hint">Paste a Solana address</string>
+    <string name="home_paste">Paste</string>
+    <string name="home_check">Check</string>
+    <string name="home_connect_wallet">Connect wallet</string>
+    <string name="home_connect_note">Connecting only shares your public address. The app asks your wallet to sign only when you tap \"Sign to verify this wallet\" or \"Unstake\", and shows exactly what will be signed first.</string>
+    <string name="wallet_none">No compatible Solana wallet app found on this phone. Install one (for example Phantom or Solflare) or paste your address instead.</string>
+    <string name="wallet_failed">Could not connect to the wallet. Try again or paste your address instead.</string>
+    <string name="home_recent">Recent addresses</string>
+    <string name="home_how_title">How it works</string>
+    <string name="home_how_body">Stake Health reads your stake accounts straight from the Solana blockchain and checks each validator: is it online, does it vote well, did it raise its commission, and does it secretly raise commission to 100 percent right before rewards are paid (a \"commission rug\"). It also checks how easily you could sell your liquid staking tokens. Paste a validator vote account instead of a wallet to check that validator alone. Your keys never leave your wallet: the app only asks it to sign when you tap Verify or Unstake.</string>
+    <string name="home_invalid_address">That is not a Solana address. It should be 32 to 44 letters and digits (Base58).</string>
+
+    <!-- Loading -->
+    <string name="loading_title">Checking %1$s</string>
+    <string name="loading_note">This can take up to a minute on the free public RPC. A private RPC (Settings) is much faster.</string>
+    <string name="step_epoch">Reading epoch and validators</string>
+    <string name="step_stake_accounts">Stake accounts found: %1$d</string>
+    <string name="step_rewards">Reading last epoch\'s rewards</string>
+    <string name="step_history">Validator commission history %1$d/%2$d</string>
+    <string name="step_prices">Token prices (CoinGecko)</string>
+
+    <!-- Report -->
+    <string name="report_total_staked">Total staked</string>
+    <string name="report_usd_value">≈ %1$s</string>
+    <string name="report_epoch">Epoch %1$d</string>
+    <string name="report_epoch_ends">Epoch ends in %1$s</string>
+    <string name="report_epoch_ends_unknown">Epoch end time unknown</string>
+    <string name="report_slot_time">Measured slot time %1$s</string>
+    <string name="report_stake_accounts">Your stake accounts</string>
+    <string name="report_no_stake">No stake accounts found for this wallet.</string>
+    <string name="report_validator">Validator %1$s</string>
+    <string name="report_not_delegated">Not delegated</string>
+    <string name="report_commission">Commission %1$d%%</string>
+    <string name="report_commission_unknown">Commission unknown</string>
+    <string name="report_not_earning">Not earning</string>
+    <string name="report_no_issues">No problems found.</string>
+    <string name="report_open_validator">Tap for validator details</string>
+    <string name="report_lst_title">Liquid staking tokens</string>
+    <string name="report_lst_price_sol">1 %1$s = %2$s SOL</string>
+    <string name="report_lst_value">Value %1$s</string>
+    <string name="report_lst_exit">Exit check: selling all moves the price about %1$s (estimate)</string>
+    <string name="report_lst_exit_unknown">Exit check: no pool liquidity data (estimate unavailable)</string>
+    <string name="report_lst_pool">Top pool: %1$s</string>
+    <string name="report_lst_risk">Hard to exit in one trade</string>
+    <string name="attribution_coingecko">Price data by CoinGecko</string>
+    <string name="attribution_geckoterminal">Pool data: GeckoTerminal by CoinGecko</string>
+    <string name="coingecko_url" translatable="false">https://www.coingecko.com</string>
+    <string name="geckoterminal_url" translatable="false">https://www.geckoterminal.com</string>
+
+    <!-- Rewards lost (estimate) -->
+    <string name="lost_rewards">≈ %1$s SOL ≈ %2$s lost in the last %3$d epochs (estimate; price: CoinGecko)</string>
+    <string name="lost_rewards_one">≈ %1$s SOL ≈ %2$s lost in the last epoch (estimate; price: CoinGecko)</string>
+    <string name="lost_rewards_no_usd">≈ %1$s SOL lost in the last %2$d epochs (estimate; USD price unavailable)</string>
+    <string name="lost_rewards_note">Estimate: stake × staker inflation rate ÷ staked share of supply × epoch length, per epoch without rewards.</string>
+
+    <!-- Verify wallet (sign message) -->
+    <string name="proof_title">Verify this wallet</string>
+    <string name="proof_body">Your wallet will sign this exact text. It is a message, not a transaction: it cannot move funds. Verified wallets are added to stake alerts.</string>
+    <string name="proof_sign">Sign to verify this wallet</string>
+    <string name="proof_signing">Waiting for your wallet…</string>
+    <string name="proof_verified">Verified ✓</string>
+    <string name="proof_signature">Signature %1$s (checked on this phone, Ed25519)</string>
+    <string name="proof_failed">Verification failed: %1$s</string>
+    <string name="proof_retry">Try again</string>
+    <string name="watch_verified">Verified wallet ✓</string>
+
+    <!-- Unstake (deactivate) -->
+    <string name="unstake_button">Unstake (deactivate)</string>
+    <string name="unstake_title">Leave this validator</string>
+    <string name="unstake_preparing">Reading the stake account, building and simulating the transaction…</string>
+    <string name="unstake_explain">You are deactivating %1$s SOL in stake account %2$s. Your SOL stays in your stake account and becomes withdrawable after the epoch ends (~%3$d h). Network fee ≈ %4$s SOL.</string>
+    <string name="unstake_sim_ok">Simulation: OK</string>
+    <string name="unstake_sim_failed">Simulation: failed %1$s</string>
+    <string name="unstake_sim_blocked">Signing is blocked because the simulation failed.</string>
+    <string name="unstake_what_title">Exactly what your wallet will sign</string>
+    <string name="unstake_what_program">Program: Stake (%1$s)</string>
+    <string name="unstake_what_ix">Instruction: Deactivate (data 05 00 00 00)</string>
+    <string name="unstake_what_fee_payer">Fee payer: %1$s</string>
+    <string name="unstake_what_blockhash">Recent blockhash: %1$s</string>
+    <string name="unstake_what_bytes">Message: %1$d bytes, SHA-256 %2$s</string>
+    <string name="unstake_sign">Sign and send in wallet</string>
+    <string name="unstake_cancel">Cancel</string>
+    <string name="unstake_signing">Waiting for your wallet…</string>
+    <string name="unstake_confirming">Sent. Waiting for confirmation (up to 60 s)…</string>
+    <string name="unstake_confirmed">Confirmed ✓ The stake is deactivating.</string>
+    <string name="unstake_tx_failed">The transaction failed on chain: %1$s</string>
+    <string name="unstake_timeout">Not confirmed within 60 s. Check the transaction on Solscan.</string>
+    <string name="unstake_error">Could not unstake: %1$s</string>
+    <string name="unstake_signature">Transaction %1$s</string>
+    <string name="unstake_open_solscan">View on Solscan</string>
+    <string name="unstake_done">Done</string>
+    <string name="report_warnings">Notes</string>
+    <string name="report_refresh_failed">Refresh failed: %1$s</string>
+    <string name="report_refreshing">Refreshing…</string>
+
+    <string name="banner_rug_systematic">Validator %1$s takes %2$d%% of your rewards around every epoch boundary — %3$d times in recent history.</string>
+    <string name="banner_rug_active">Validator %1$s has raised its commission to %2$d%% this epoch, right before rewards are paid. It did this %3$d times before.</string>
+
+    <!-- Epoch card, streak and watch list -->
+    <string name="epoch_card">Epoch %1$d · ends in %2$s</string>
+    <string name="epoch_card_unknown">Epoch %1$d</string>
+    <plurals name="streak_count">
+        <item quantity="one">Healthy streak: %1$d epoch</item>
+        <item quantity="other">Healthy streak: %1$d epochs</item>
+    </plurals>
+    <string name="streak_hint">Watch this wallet to count healthy epochs in a row (every earning stake account scoring 80 or more).</string>
+    <string name="streak_rule">+1 for each new epoch in which all your earning stake scores 80 or more; back to 0 otherwise.</string>
+    <string name="watch_wallet">Watch this wallet</string>
+    <string name="watch_validator">Watch this validator</string>
+    <string name="watch_note">Checks every hour in the background and notifies you if the validator goes offline, raises its commission or starts a commission rug.</string>
+    <string name="watch_limit">You can watch up to %1$d addresses. Stop watching one first.</string>
+    <string name="watch_notifications_off">Notifications are turned off for Stake Health, so alerts cannot be shown. Turn them on in system settings.</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_name">Stake alerts</string>
+    <string name="notif_channel_desc">Validator offline, commission raised, or commission rug for watched addresses.</string>
+    <string name="alert_delinquent_title">Validator %1$s is offline</string>
+    <string name="alert_delinquent_body">Validator %1$s (watched for %2$s) stopped voting. Stake delegated to it earns nothing while it is offline.</string>
+    <string name="alert_raise_title">Validator %1$s raised commission to %2$d%%</string>
+    <string name="alert_raise_body">Validator %1$s raised its commission from %2$s to %3$d%%.</string>
+    <string name="alert_raise_body_late">Validator %1$s raised its commission from %2$s to %3$d%% late in the epoch. This looks like the rug pattern: rewards are paid at epoch end in ~%4$d h.</string>
+    <string name="alert_rug_title">Commission rug in progress: %1$s at %2$d%%</string>
+    <string name="alert_rug_body">Validator %1$s raised its commission to %2$d%% this epoch and has not lowered it. Previous rug cycles seen: %3$d.</string>
+    <string name="alert_rug_body_late">Validator %1$s raised its commission to %2$d%% late in this epoch. This looks like the rug pattern: rewards are paid at epoch end in ~%4$d h. Previous rug cycles seen: %3$d.</string>
+
+    <!-- Flags -->
+    <string name="flag_not_delegated">Not delegated to any validator, so it earns nothing.</string>
+    <string name="flag_deactivated">Unstaked. It earns nothing; you can withdraw it.</string>
+    <string name="flag_deactivating">Unstaking: rewards stop at the end of this epoch.</string>
+    <string name="flag_activating">Warming up: it starts earning from the next epoch.</string>
+    <string name="flag_unknown_validator">The validator is not in the current validator list (closed or unknown), so this stake is probably not earning.</string>
+    <string name="flag_delinquent">The validator is offline (delinquent) and is not earning rewards right now.</string>
+    <string name="flag_low_credits">The validator voted worse than most last epoch (%1$d%% of the typical result), so your rewards are lower.</string>
+    <string name="flag_commission_raised">Commission went up from %1$d%% to %2$d%% since your last reward.</string>
+    <string name="flag_high_commission">High commission: the validator keeps %1$d%% of your rewards.</string>
+    <string name="flag_no_reward">No reward was paid to this account for the last epoch.</string>
+    <string name="flag_superminority">One of the largest validators. Moving to a smaller one helps keep Solana decentralized.</string>
+    <string name="flag_rug_systematic">Commission rug: this validator raised its commission right before an epoch boundary and lowered it right after, %1$d times in recent history. It takes your rewards.</string>
+    <string name="flag_rug_active">Commission rug in progress: the validator raised its commission this epoch. Expect it to take your rewards at the boundary.</string>
+    <string name="flag_rug_warning">Possible commission rug: once, the validator raised its commission right before an epoch boundary and lowered it right after.</string>
+
+    <!-- Validator detail -->
+    <string name="validator_title">Validator</string>
+    <string name="validator_vote_account">Vote account</string>
+    <string name="validator_withdrawer">Withdraw authority</string>
+    <string name="validator_commission">Current commission</string>
+    <string name="validator_total_stake">Validator total stake</string>
+    <string name="validator_your_stake">Your stake</string>
+    <string name="validator_status">Status</string>
+    <string name="validator_delinquent">Offline (delinquent)</string>
+    <string name="validator_voting">Voting</string>
+    <string name="validator_unlisted">Not listed</string>
+    <string name="validator_unknown">Unknown</string>
+    <string name="validator_percent">%1$d%%</string>
+    <string name="validator_rug_title">Commission rug check</string>
+    <string name="validator_history_title">Commission history</string>
+    <string name="validator_history_note">From the last %1$d transactions of the withdraw authority. Oldest first.</string>
+    <string name="validator_history_empty">No commission changes found.</string>
+    <string name="validator_history_row">Epoch %1$d · slot %2$s of 432,000</string>
+    <string name="validator_history_change">%1$s → %2$d%%</string>
+    <string name="validator_history_raise">Raised right before the epoch boundary</string>
+    <string name="validator_history_lower">Lowered right after the epoch boundary</string>
+    <string name="validator_history_error">History could not be read: %1$s</string>
+    <string name="validator_open_solscan">Open vote account on Solscan</string>
+    <string name="validator_open_tx">View transaction</string>
+    <string name="validator_not_found">This validator is not in the report.</string>
+    <string name="unknown_percent">?</string>
+
+    <string name="rug_unknown">The commission history could not be read, so the rug check was skipped.</string>
+    <string name="rug_none">No commission rug pattern found in the recent history.</string>
+    <string name="rug_warning">Once, the validator raised its commission to %1$d%% right before an epoch boundary and lowered it soon after. That can be a one-off, but watch it.</string>
+    <string name="rug_systematic">This validator repeatedly raises its commission to %1$d%% right before the epoch boundary, when rewards are paid, and lowers it right after so it looks cheap. Seen %2$d times. Consider moving your stake.</string>
+    <string name="rug_active">The validator has raised its commission to %1$d%% in the current epoch. If it is not lowered before the boundary, it takes your rewards. Previous rug cycles: %2$d.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_rpc_label">Solana RPC URL</string>
+    <string name="settings_rpc_note">The free public endpoint is slow and rate-limited; a check can take up to a minute. A private RPC (Helius, Triton, QuickNode, …) makes it much faster. The URL stays on this phone.</string>
+    <string name="settings_rpc_invalid">Enter an https:// URL.</string>
+    <string name="settings_save">Save</string>
+    <string name="settings_saved">Saved</string>
+    <string name="settings_reset">Use public RPC</string>
+    <string name="settings_about_title">About</string>
+    <string name="settings_about_body">Stake Health checks staked SOL for offline validators, weak voting, commission raises and commission rugs. Signs only when you ask (verify wallet, unstake). Version %1$s.</string>
+    <string name="settings_credits">Prices: CoinGecko API. Pool liquidity: GeckoTerminal by CoinGecko. Chain data: Solana JSON-RPC.</string>
+
+    <!-- Errors -->
+    <string name="error_title">Could not check this wallet</string>
+    <string name="error_invalid_address">That is not a valid Solana wallet address. Check it and try again.</string>
+    <string name="error_too_many_accounts">This wallet controls %1$d stake accounts. It looks like a stake pool or custodian, not a personal wallet, so Stake Health does not scan it.</string>
+    <string name="error_rate_limited">The RPC server is rate-limiting requests. Wait a minute and retry, or set a private RPC in Settings.</string>
+    <string name="error_network">Could not reach the network. Check your connection and retry.</string>
+    <string name="error_network_detail">Could not reach the network (%1$s). Check your connection and retry.</string>
+</resources>

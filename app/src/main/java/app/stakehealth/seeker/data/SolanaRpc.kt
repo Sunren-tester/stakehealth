@@ -1,0 +1,417 @@
+package app.stakehealth.seeker.data
+
+import app.stakehealth.seeker.core.StakeAccount
+import app.stakehealth.seeker.core.Validator
+import app.stakehealth.seeker.core.parseStake
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.math.BigDecimal
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicLong
+
+const val DEFAULT_RPC_URL = "https://api.mainnet-beta.solana.com"
+const val STAKE_PROGRAM_ID = "Stake11111111111111111111111111111111111111"
+const val TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+const val TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+
+/** `getInflationReward` accepts at most this many addresses per call. */
+const val INFLATION_REWARD_BATCH = 32
+
+/** Errors from [SolanaRpc]. Messages never contain the RPC URL (it may carry an API key). */
+sealed class RpcError(message: String, cause: Throwable? = null) : Exception(message, cause) {
+    /** HTTP 429 persisted through all retries. */
+    class RateLimited(val retryAfterMs: Long?) : RpcError("RPC rate limit (HTTP 429)")
+
+    /** -32017: the epoch's rewards are still being paid; rewards are unknown, not zero. */
+    class RewardsPeriodActive(message: String) : RpcError(message)
+
+    /** -32001 (and kin): data for that slot/epoch was cleaned up by this node. */
+    class Pruned(message: String) : RpcError(message)
+
+    class Other(val code: Int, val msg: String) : RpcError("RPC error $code: $msg")
+
+    /** Transport failure, non-JSON body, or non-retryable HTTP status. */
+    class Network(message: String, cause: Throwable? = null) : RpcError(message, cause)
+}
+
+data class EpochInfo(val epoch: Long, val slotIndex: Long, val slotsInEpoch: Long, val absoluteSlot: Long)
+
+/** One entry of `getVoteAccounts` (current or delinquent list). */
+data class VoteAccountInfo(
+    val votePubkey: String,
+    val nodePubkey: String,
+    /** Percent. */
+    val commission: Int,
+    val activatedStake: ULong,
+    /** `[epoch, credits, prevCredits]` triples. */
+    val epochCredits: List<Triple<Long, Long, Long>>,
+    val delinquent: Boolean,
+) {
+    /** Credits earned in [epoch] (credits − prev of that entry), 0 when absent. */
+    fun creditsIn(epoch: Long): ULong =
+        epochCredits.firstOrNull { it.first == epoch }?.let { (it.second - it.third).coerceAtLeast(0).toULong() } ?: 0uL
+
+    /** Core [Validator] scored on the last full epoch (`currentEpoch - 1`). */
+    fun toValidator(currentEpoch: Long) =
+        Validator(votePubkey, commission, delinquent, activatedStake, creditsIn(currentEpoch - 1))
+}
+
+/** A stake account as fetched: decoded state plus its total balance. */
+data class FetchedStake(val account: StakeAccount, val lamports: ULong)
+
+/** `getInflationReward` entry; null entries in results mean "no reward". */
+data class InflationReward(val epoch: Long, val effectiveSlot: Long, val amount: ULong, val postBalance: ULong, val commission: Int?)
+
+/** An account as returned by `getAccountInfo` (base64). */
+class RawAccount(val owner: String, val data: ByteArray, val lamports: ULong = 0uL)
+
+/** One `getRecentPerformanceSamples` entry (a ~60 s window). */
+data class PerformanceSample(val slot: Long, val numSlots: Long, val numTransactions: Long, val samplePeriodSecs: Long)
+
+/**
+ * Measured average slot time in milliseconds over [samples]: total seconds × 1000 / total slots.
+ * Null when there is nothing usable (no slots).
+ */
+fun averageSlotMillis(samples: List<PerformanceSample>): Long? {
+    val ok = samples.filter { it.numSlots > 0 && it.samplePeriodSecs > 0 }
+    val slots = ok.sumOf { it.numSlots }
+    if (slots <= 0) return null
+    return ok.sumOf { it.samplePeriodSecs } * 1000 / slots
+}
+
+data class LatestBlockhash(val blockhash: String, val lastValidBlockHeight: Long)
+
+/** `simulateTransaction` outcome; [err] is the JSON of the transaction error, null on success. */
+data class SimulationResult(val err: String?, val logs: List<String>, val unitsConsumed: Long?) {
+    val ok: Boolean get() = err == null
+
+    /** Short human-readable reason: the error plus the last program log line, if any. */
+    val reason: String?
+        get() = err?.let { e -> logs.lastOrNull { it.isNotBlank() }?.let { "$e ($it)" } ?: e }
+}
+
+data class SignatureStatus(val confirmationStatus: String?, val err: String?) {
+    val confirmed: Boolean get() = err == null && (confirmationStatus == "confirmed" || confirmationStatus == "finalized")
+}
+
+data class SignatureInfo(val signature: String, val slot: Long, val blockTime: Long?, val failed: Boolean)
+
+/** A non-closed SPL token account balance (jsonParsed). */
+data class TokenBalance(val account: String, val mint: String, val rawAmount: BigDecimal, val decimals: Int) {
+    val uiAmount: BigDecimal get() = rawAmount.movePointLeft(decimals)
+}
+
+/**
+ * Minimal Solana JSON-RPC client over OkHttp + org.json.
+ *
+ * At most [maxConcurrency] requests are in flight; HTTP 429 / 5xx / network failures are retried
+ * with backoff (honoring `Retry-After`) per [retry]. The URL is never logged or put in messages.
+ *
+ * Give [client] a read timeout of at least ~45 s: on the public endpoint `getInflationReward` takes
+ * 8–30 s (OkHttp's 10 s default makes it time out). See [recommendedClient].
+ */
+class SolanaRpc(
+    private val url: String,
+    client: OkHttpClient,
+    maxConcurrency: Int = 4,
+    retry: RetryPolicy = RetryPolicy(),
+    /**
+     * Minimum spacing (ms) between first attempts of a method. The public endpoint allows
+     * `getTransaction` only 10 times per 10 s per IP (`x-ratelimit-method-limit: 10`); a burst of 25
+     * otherwise turns into a 429 retry storm that can exhaust the retries.
+     */
+    methodPacingMs: Map<String, Long> = if (url == DEFAULT_RPC_URL) PUBLIC_RPC_PACING_MS else emptyMap(),
+) {
+    private val http = RetryingHttp(client, maxConcurrency, retry)
+    private val ids = AtomicLong()
+    private val pacers = methodPacingMs.mapValues { (_, ms) -> Pacer(ms) }
+
+    /** HTTP requests sent, including retries. */
+    val requestCount: Int get() = http.requests.get()
+
+    /** HTTP 429 responses received (retried or not). */
+    val rateLimitedCount: Int get() = http.rateLimited.get()
+
+    /** Scheme and host of the endpoint, safe to display. */
+    val endpointLabel: String get() = redactUrl(url)
+
+    override fun toString() = "SolanaRpc(${redactUrl(url)})"
+
+    /** Raw call: returns the `result` member (JSONObject, JSONArray, number, or [JSONObject.NULL]). */
+    suspend fun call(method: String, params: JSONArray = JSONArray()): Any {
+        val body = JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("id", ids.incrementAndGet())
+            .put("method", method)
+            .put("params", params)
+            .toString()
+            .toRequestBody(JSON)
+        pacers[method]?.await()
+        val text = try {
+            http.fetch(Request.Builder().url(url).post(body).build())
+        } catch (e: HttpStatusException) {
+            throw if (e.code == 429) RpcError.RateLimited(e.retryAfterMs) else RpcError.Network("$method: HTTP ${e.code}")
+        } catch (e: IOException) {
+            throw RpcError.Network("$method: ${e.message}", e)
+        }
+        val obj = try {
+            JSONObject(text)
+        } catch (e: JSONException) {
+            throw RpcError.Network("$method: response is not JSON")
+        }
+        obj.optJSONObject("error")?.let { throw mapError(it) }
+        if (!obj.has("result")) throw RpcError.Network("$method: no result")
+        return obj.get("result")
+    }
+
+    suspend fun getEpochInfo(): EpochInfo {
+        val r = call("getEpochInfo") as JSONObject
+        return EpochInfo(r.getLong("epoch"), r.getLong("slotIndex"), r.getLong("slotsInEpoch"), r.getLong("absoluteSlot"))
+    }
+
+    suspend fun getVoteAccounts(): List<VoteAccountInfo> {
+        val r = call("getVoteAccounts") as JSONObject
+        fun parse(arr: JSONArray?, delinquent: Boolean) = arr.objects().map { v ->
+            val credits = v.optJSONArray("epochCredits").arrays().mapNotNull { e ->
+                if (e.length() < 3) null else Triple(e.getLong(0), e.getLong(1), e.getLong(2))
+            }
+            VoteAccountInfo(
+                votePubkey = v.getString("votePubkey"),
+                nodePubkey = v.optString("nodePubkey"),
+                commission = v.optInt("commission"),
+                activatedStake = v.optString("activatedStake", "0").toULongOrNull() ?: 0uL,
+                epochCredits = credits,
+                delinquent = delinquent,
+            )
+        }
+        return parse(r.optJSONArray("current"), false) + parse(r.optJSONArray("delinquent"), true)
+    }
+
+    /**
+     * Stake accounts where [wallet] is the staker (offset 12) or the withdrawer (offset 44), merged by
+     * pubkey. Accounts that do not decode (uninitialized, rewards pool) are dropped.
+     */
+    suspend fun getStakeAccounts(wallet: String): List<FetchedStake> {
+        val byPubkey = LinkedHashMap<String, FetchedStake>()
+        for (offset in listOf(12, 44)) {
+            (call("getProgramAccounts", stakeQuery(wallet, offset, dataless = false)) as JSONArray).objects().forEach { e ->
+                val pubkey = e.getString("pubkey")
+                if (pubkey in byPubkey) return@forEach
+                val acc = e.getJSONObject("account")
+                val data = Base64.getDecoder().decode(acc.getJSONArray("data").getString(0))
+                val stake = parseStake(pubkey, data) ?: return@forEach
+                byPubkey[pubkey] = FetchedStake(stake, acc.optString("lamports", "0").toULongOrNull() ?: 0uL)
+            }
+        }
+        return byPubkey.values.toList()
+    }
+
+    /**
+     * Number of distinct stake accounts with [wallet] as staker or withdrawer, without downloading their
+     * data (`dataSlice` length 0), so a pool/custodian wallet can be rejected cheaply.
+     */
+    suspend fun countStakeAccounts(wallet: String): Int =
+        listOf(12, 44).flatMap { offset ->
+            (call("getProgramAccounts", stakeQuery(wallet, offset, dataless = true)) as JSONArray).objects().map { it.getString("pubkey") }
+        }.toSet().size
+
+    private fun stakeQuery(wallet: String, offset: Int, dataless: Boolean): JSONArray {
+        val cfg = JSONObject().put("encoding", "base64").put(
+            "filters",
+            JSONArray().put(JSONObject().put("memcmp", JSONObject().put("offset", offset).put("bytes", wallet))),
+        )
+        if (dataless) cfg.put("dataSlice", JSONObject().put("offset", 0).put("length", 0))
+        return JSONArray().put(STAKE_PROGRAM_ID).put(cfg)
+    }
+
+    /**
+     * Rewards for [addresses] in [epoch] (null = previous epoch), batched by [INFLATION_REWARD_BATCH].
+     * Result is aligned with [addresses]; a null entry means no reward was paid.
+     * Throws [RpcError.RewardsPeriodActive] early in an epoch and [RpcError.Pruned] for old epochs.
+     */
+    suspend fun getInflationReward(addresses: List<String>, epoch: Long? = null): List<InflationReward?> =
+        addresses.chunked(INFLATION_REWARD_BATCH).flatMap { chunk ->
+            val cfg = JSONObject()
+            if (epoch != null) cfg.put("epoch", epoch)
+            val r = call("getInflationReward", JSONArray().put(JSONArray(chunk)).put(cfg)) as JSONArray
+            (0 until chunk.size).map { i ->
+                r.optJSONObject(i)?.let {
+                    InflationReward(
+                        epoch = it.optLong("epoch"),
+                        effectiveSlot = it.optLong("effectiveSlot"),
+                        amount = it.optString("amount", "0").toULongOrNull() ?: 0uL,
+                        postBalance = it.optString("postBalance", "0").toULongOrNull() ?: 0uL,
+                        commission = if (it.has("commission") && !it.isNull("commission")) it.getInt("commission") else null,
+                    )
+                }
+            }
+        }
+
+    /** Most recent performance samples (newest first), up to [limit] (max 720). */
+    suspend fun getRecentPerformanceSamples(limit: Int = 10): List<PerformanceSample> {
+        val r = call("getRecentPerformanceSamples", JSONArray().put(limit)) as JSONArray
+        return r.objects().map {
+            PerformanceSample(
+                slot = it.optLong("slot"),
+                numSlots = it.optLong("numSlots"),
+                numTransactions = it.optLong("numTransactions"),
+                samplePeriodSecs = it.optLong("samplePeriodSecs"),
+            )
+        }
+    }
+
+    /** Raw account data (base64-decoded), or null if the account does not exist. */
+    suspend fun getAccountData(pubkey: String): ByteArray? = getAccount(pubkey)?.data
+
+    /** Owner program and raw data of [pubkey], or null if the account does not exist. */
+    suspend fun getAccount(pubkey: String): RawAccount? {
+        val r = call("getAccountInfo", JSONArray().put(pubkey).put(JSONObject().put("encoding", "base64"))) as JSONObject
+        val value = r.optJSONObject("value") ?: return null
+        return RawAccount(
+            owner = value.optString("owner"),
+            data = Base64.getDecoder().decode(value.getJSONArray("data").getString(0)),
+            lamports = value.optString("lamports", "0").toULongOrNull() ?: 0uL,
+        )
+    }
+
+    /** Newest-first signatures for [address]. */
+    suspend fun getSignaturesForAddress(address: String, limit: Int): List<SignatureInfo> {
+        val r = call("getSignaturesForAddress", JSONArray().put(address).put(JSONObject().put("limit", limit))) as JSONArray
+        return r.objects().map {
+            SignatureInfo(
+                signature = it.getString("signature"),
+                slot = it.getLong("slot"),
+                blockTime = if (it.has("blockTime") && !it.isNull("blockTime")) it.getLong("blockTime") else null,
+                failed = it.has("err") && !it.isNull("err"),
+            )
+        }
+    }
+
+    /** `getTransaction` with `jsonParsed` and v0 support; null if not found. */
+    suspend fun getTransactionParsed(signature: String): JSONObject? {
+        val cfg = JSONObject().put("encoding", "jsonParsed").put("maxSupportedTransactionVersion", 0)
+        return call("getTransaction", JSONArray().put(signature).put(cfg)) as? JSONObject
+    }
+
+    /** Token accounts of [owner] under [programId] (Token or Token-2022), jsonParsed. */
+    suspend fun getTokenAccountsByOwner(owner: String, programId: String): List<TokenBalance> {
+        val params = JSONArray().put(owner).put(JSONObject().put("programId", programId)).put(JSONObject().put("encoding", "jsonParsed"))
+        val r = call("getTokenAccountsByOwner", params) as JSONObject
+        return r.optJSONArray("value").objects().mapNotNull { e ->
+            val info = e.optJSONObject("account")?.optJSONObject("data")?.optJSONObject("parsed")?.optJSONObject("info")
+                ?: return@mapNotNull null
+            val amt = info.optJSONObject("tokenAmount") ?: return@mapNotNull null
+            TokenBalance(
+                account = e.getString("pubkey"),
+                mint = info.getString("mint"),
+                rawAmount = amt.optString("amount", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                decimals = amt.optInt("decimals"),
+            )
+        }
+    }
+
+    /** `getInflationRate().validator`: annual inflation paid to stakers, e.g. 0.0395. */
+    suspend fun getInflationValidatorRate(): BigDecimal {
+        val r = call("getInflationRate") as JSONObject
+        return r.get("validator").toString().toBigDecimal()
+    }
+
+    /** `getSupply().value.total` in lamports (without the non-circulating account list). */
+    suspend fun getTotalSupply(): BigDecimal {
+        val cfg = JSONObject().put("excludeNonCirculatingAccountsList", true)
+        val r = call("getSupply", JSONArray().put(cfg)) as JSONObject
+        return r.getJSONObject("value").get("total").toString().toBigDecimal()
+    }
+
+    /** Fresh blockhash (commitment `confirmed`) and the last block height at which it is valid. */
+    suspend fun getLatestBlockhash(): LatestBlockhash {
+        val r = call("getLatestBlockhash", JSONArray().put(JSONObject().put("commitment", "confirmed"))) as JSONObject
+        val v = r.getJSONObject("value")
+        return LatestBlockhash(v.getString("blockhash"), v.optLong("lastValidBlockHeight"))
+    }
+
+    /**
+     * `simulateTransaction` of a base64 wire transaction with `sigVerify=false` and
+     * `replaceRecentBlockhash=true` (so an unsigned transaction can be checked).
+     */
+    suspend fun simulateTransaction(tx: ByteArray): SimulationResult {
+        val cfg = JSONObject()
+            .put("encoding", "base64")
+            .put("sigVerify", false)
+            .put("replaceRecentBlockhash", true)
+            .put("commitment", "confirmed")
+        val r = call("simulateTransaction", JSONArray().put(Base64.getEncoder().encodeToString(tx)).put(cfg)) as JSONObject
+        val v = r.getJSONObject("value")
+        val err = if (v.has("err") && !v.isNull("err")) v.get("err").toString() else null
+        val logs = v.optJSONArray("logs")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+        val units = if (v.has("unitsConsumed") && !v.isNull("unitsConsumed")) v.getLong("unitsConsumed") else null
+        return SimulationResult(err, logs, units)
+    }
+
+    /** Status of [signature]: null while unknown to the node. */
+    suspend fun getSignatureStatus(signature: String): SignatureStatus? {
+        val params = JSONArray().put(JSONArray().put(signature)).put(JSONObject().put("searchTransactionHistory", false))
+        val r = call("getSignatureStatuses", params) as JSONObject
+        val s = r.optJSONArray("value")?.optJSONObject(0) ?: return null
+        return SignatureStatus(
+            confirmationStatus = if (s.isNull("confirmationStatus")) null else s.optString("confirmationStatus"),
+            err = if (s.has("err") && !s.isNull("err")) s.get("err").toString() else null,
+        )
+    }
+
+    private fun mapError(e: JSONObject): RpcError {
+        val code = e.optInt("code")
+        val msg = e.optString("message")
+        return when (code) {
+            -32017 -> RpcError.RewardsPeriodActive(msg)
+            -32001, -32004, -32007, -32009, -32011 -> RpcError.Pruned("$code: $msg")
+            429, -32429 -> RpcError.RateLimited(null)
+            else -> RpcError.Other(code, msg)
+        }
+    }
+
+    private companion object {
+        val JSON = "application/json".toMediaType()
+    }
+}
+
+/** Client-side pacing for the free public endpoint (method -> min ms between calls). */
+val PUBLIC_RPC_PACING_MS: Map<String, Long> = mapOf("getTransaction" to 1_050L)
+
+/** Hands out start times at least [intervalMs] apart; callers suspend until their slot. */
+private class Pacer(private val intervalMs: Long) {
+    private val mutex = Mutex()
+    private var next = 0L
+
+    suspend fun await() {
+        val wait = mutex.withLock {
+            val now = System.currentTimeMillis()
+            val start = maxOf(now, next)
+            next = start + intervalMs
+            start - now
+        }
+        if (wait > 0) delay(wait)
+    }
+}
+
+/** OkHttp client tuned for public Solana RPC (slow `getInflationReward`) and GeckoTerminal. */
+fun recommendedClient(): OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+    .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+    .callTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
+    .build()
+
+internal fun JSONArray?.objects(): List<JSONObject> =
+    if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
+
+internal fun JSONArray?.arrays(): List<JSONArray> =
+    if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONArray(it) }

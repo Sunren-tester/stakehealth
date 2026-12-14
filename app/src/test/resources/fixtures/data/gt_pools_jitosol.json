@@ -1,0 +1,103 @@
+{
+ "data": [
+  {
+   "id": "solana_5hWJUNTtEtKmKgDXpthJXXRRmJrz5vJ7uJzrUNVdrwLg",
+   "type": "pool",
+   "attributes": {
+    "name": "USDC / JitoSOL",
+    "address": "5hWJUNTtEtKmKgDXpthJXXRRmJrz5vJ7uJzrUNVdrwLg",
+    "base_token_price_usd": "1.0008894065",
+    "quote_token_price_usd": "78.25004779164739524610601002766457284615671",
+    "base_token_price_quote_token": "0.01279091112",
+    "quote_token_price_base_token": "78.1805135386",
+    "reserve_in_usd": "189732.7091"
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "orca",
+      "type": "dex"
+     }
+    }
+   }
+  },
+  {
+   "id": "solana_Hp53XEtt4S8SvPCXarsLSdGfZBuUr5mMmZmX2DRNXQKp",
+   "type": "pool",
+   "attributes": {
+    "name": "JitoSOL / SOL",
+    "address": "Hp53XEtt4S8SvPCXarsLSdGfZBuUr5mMmZmX2DRNXQKp",
+    "base_token_price_usd": "78.2398431607",
+    "quote_token_price_usd": "59.534944856667265892685970337",
+    "base_token_price_quote_token": "1.3144464265",
+    "quote_token_price_base_token": "0.7607765367",
+    "reserve_in_usd": "2886261.6436"
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_So11111111111111111111111111111111111111112",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "orca",
+      "type": "dex"
+     }
+    }
+   }
+  },
+  {
+   "id": "solana_2uoKbPEidR7KAMYtY4x7xdkHXWqYib5k4CutJauSL3Mc",
+   "type": "pool",
+   "attributes": {
+    "name": "JitoSOL / SOL 0.01%",
+    "address": "2uoKbPEidR7KAMYtY4x7xdkHXWqYib5k4CutJauSL3Mc",
+    "base_token_price_usd": "78.1170027587",
+    "quote_token_price_usd": "59.4295979702399",
+    "base_token_price_quote_token": "1.3144464265",
+    "quote_token_price_base_token": "0.7607765367",
+    "reserve_in_usd": "971699.0688"
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "solana_J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "solana_So11111111111111111111111111111111111111112",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "raydium-clmm",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}

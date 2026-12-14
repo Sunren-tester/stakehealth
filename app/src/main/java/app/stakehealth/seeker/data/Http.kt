@@ -1,0 +1,102 @@
+package app.stakehealth.seeker.data
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resumeWithException
+import kotlin.random.Random
+
+/** Retry and concurrency settings shared by the HTTP clients. */
+data class RetryPolicy(
+    /** Attempts after the first one, for HTTP 429/5xx and network failures. */
+    val maxRetries: Int = 7,
+    /** Exponential backoff base when the server gives no `Retry-After`. */
+    val baseDelayMs: Long = 1_000,
+    /** Upper bound for any single wait (including a server-given `Retry-After`). */
+    val maxDelayMs: Long = 20_000,
+)
+
+/** HTTP status failure after retries; [retryAfterMs] is set for 429. */
+internal class HttpStatusException(val code: Int, val retryAfterMs: Long?) : IOException("HTTP $code")
+
+/**
+ * OkHttp wrapper: bounded concurrency, retries with backoff for 429 (honoring `Retry-After`),
+ * 5xx and network errors. Exception messages never contain the request URL (it may carry an API key).
+ */
+internal class RetryingHttp(
+    private val client: OkHttpClient,
+    maxConcurrency: Int,
+    private val policy: RetryPolicy,
+) {
+    private val permits = Semaphore(maxConcurrency.coerceAtLeast(1))
+
+    /** HTTP requests sent (including retries). */
+    val requests = AtomicInteger()
+
+    /** HTTP 429 responses seen (including ones later retried successfully). */
+    val rateLimited = AtomicInteger()
+
+    /** Executes [request] and returns the body of a 2xx response. */
+    suspend fun fetch(request: Request): String {
+        var attempt = 0
+        while (true) {
+            val outcome = permits.withPermit {
+                requests.incrementAndGet()
+                try {
+                    client.newCall(request).await().use { r ->
+                        if (r.isSuccessful) {
+                            Result.success(r.body?.string().orEmpty())
+                        } else {
+                            if (r.code == 429) rateLimited.incrementAndGet()
+                            Result.failure(HttpStatusException(r.code, retryAfterMs(r)))
+                        }
+                    }
+                } catch (e: IOException) {
+                    Result.failure(e)
+                }
+            }
+            val err = outcome.exceptionOrNull() ?: return outcome.getOrThrow()
+            val retryable = err !is HttpStatusException || err.code == 429 || err.code >= 500
+            if (!retryable || attempt >= policy.maxRetries) throw err
+            val backoff = (policy.baseDelayMs shl attempt.coerceAtMost(10)) + Random.nextLong(policy.baseDelayMs / 4 + 1)
+            val wait = ((err as? HttpStatusException)?.retryAfterMs ?: backoff).coerceIn(0, policy.maxDelayMs)
+            attempt++
+            delay(wait)
+        }
+    }
+
+    private fun retryAfterMs(r: Response): Long? =
+        r.header("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.times(1000)
+}
+
+private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
+    enqueue(object : Callback {
+        override fun onResponse(call: Call, response: Response) {
+            cont.resume(response) { response.close() }
+        }
+
+        override fun onFailure(call: Call, e: IOException) {
+            // OkHttp messages can include the URL; keep only the exception type and a URL-free reason.
+            cont.resumeWithException(IOException(sanitize(e)))
+        }
+    })
+    cont.invokeOnCancellation { runCatching { cancel() } }
+}
+
+private fun sanitize(e: IOException): String {
+    val msg = e.message.orEmpty()
+    val safe = if (msg.contains("://") || msg.contains('?')) "" else msg
+    return listOf(e.javaClass.simpleName, safe).filter { it.isNotEmpty() }.joinToString(": ")
+}
+
+/** Scheme and host only, for diagnostics (never the path or query, which may hold a key). */
+internal fun redactUrl(url: String): String =
+    runCatching { java.net.URI(url).let { "${it.scheme}://${it.host}" } }.getOrDefault("<rpc>")
