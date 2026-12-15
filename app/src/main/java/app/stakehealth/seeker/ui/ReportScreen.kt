@@ -308,6 +308,9 @@ private fun SeekerCard(s: SeekerHoldings) {
                 Text("${Format.amount(s.skr, 2)} SKR", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 s.skrUsd?.let { Text(stringResource(R.string.report_lst_value, Format.usd(it)), style = MaterialTheme.typography.titleMedium) }
             }
+            if (s.skrStaked.signum() > 0) {
+                Text(stringResource(R.string.seeker_skr_staked, Format.amount(s.skrStaked, 2)), style = MaterialTheme.typography.bodyMedium)
+            }
             s.skrPriceUsd?.let { Text(stringResource(R.string.seeker_skr_price, it.stripTrailingZeros().round(java.math.MathContext(4)).toPlainString()), style = MaterialTheme.typography.bodyMedium) }
             CoinGeckoAttribution()
         }

@@ -213,12 +213,29 @@ class RepositoryTest {
             }
             rpcResult(JSONObject().put("context", JSONObject().put("slot", World.SLOT)).put("value", value))
         }
+        val stakeGpa = chain.rpc.getValue("getProgramAccounts")
+        chain.rpc["getProgramAccounts"] = { p ->
+            if (p.getString(0) == SKR_STAKING_PROGRAM_ID) {
+                rpcResult(JSONArray().put(JSONObject().put("pubkey", SkrFixtures.USER_STAKE_PUBKEY).put("account", SkrFixtures.account(SkrFixtures.USER_STAKE_B64))))
+            } else {
+                stakeGpa(p)
+            }
+        }
+        val groupsHandler = chain.rpc.getValue("getMultipleAccounts")
+        chain.rpc["getMultipleAccounts"] = { p ->
+            if (p.getJSONArray(0).getString(0) == SkrFixtures.CONFIG_PUBKEY) {
+                rpcResult(JSONObject().put("context", JSONObject().put("slot", World.SLOT)).put("value", JSONArray().put(SkrFixtures.account(SkrFixtures.CONFIG_B64))))
+            } else {
+                groupsHandler(p)
+            }
+        }
         chain.http["/cg/simple/token_price/solana"] = { json(JSONObject().put(SKR_MINT.lowercase(), JSONObject().put("usd", 0.008))) }
 
         val s = repo().report(World.wallet).seeker!!
-        assertEquals(0, BigDecimal("12345.67").compareTo(s.skr))
+        assertEquals(BigDecimal("8028.325263"), s.skrStaked.setScale(6, java.math.RoundingMode.DOWN))
+        assertEquals(BigDecimal("20373.995263"), s.skr.setScale(6, java.math.RoundingMode.DOWN))
         assertEquals(0, BigDecimal("0.008").compareTo(s.skrPriceUsd))
-        assertEquals(0, BigDecimal("98.76536").compareTo(s.skrUsd))
+        assertEquals(0, s.skr.multiply(BigDecimal("0.008")).compareTo(s.skrUsd))
         assertTrue(s.genesisToken)
     }
 

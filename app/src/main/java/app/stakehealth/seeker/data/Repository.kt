@@ -184,10 +184,13 @@ const val SEEKER_GENESIS_GROUP = "GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te"
 
 /** Seeker-specific holdings of a wallet. [skrUsd] / [skrPriceUsd] are null if the price is unavailable. */
 data class SeekerHoldings(
+    /** SKR in the wallet plus SKR staked to Guardians. */
     val skr: BigDecimal,
     val skrPriceUsd: BigDecimal?,
     val skrUsd: BigDecimal?,
     val genesisToken: Boolean,
+    /** Part of [skr] staked in the SKR staking program. */
+    val skrStaked: BigDecimal = BigDecimal.ZERO,
 )
 
 /** LST classification and exit-impact math (pure). */
@@ -325,7 +328,7 @@ class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : Rep
         onProgress(Step.TokenPrices)
         val solUsd = solUsdD.await()
         val lstsD = async { lsts(tokensD.await(), solUsd, warnings) }
-        val seekerD = async { seeker(tokensD.await(), warnings) }
+        val seekerD = async { seeker(wallet, tokensD.await(), warnings) }
 
         val (rewards, rewardsKnown) = rewardsD.await()
         val vEntries = validatorEntriesD.await()
@@ -450,8 +453,9 @@ class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : Rep
     }
 
     /** SKR balance (priced by CoinGecko) and whether a Seeker Genesis Token (Token-2022 group member) is held. */
-    private suspend fun seeker(tokens: List<TokenBalance>, warnings: MutableList<String>): SeekerHoldings? = coroutineScope {
-        val skr = tokens.filter { it.mint == SKR_MINT }.fold(BigDecimal.ZERO) { a, t -> a + t.uiAmount }
+    private suspend fun seeker(wallet: String, tokens: List<TokenBalance>, warnings: MutableList<String>): SeekerHoldings? = coroutineScope {
+        val staked = soft(warnings, "Staked SKR") { rpc.getSkrStaked(wallet) } ?: BigDecimal.ZERO
+        val skr = tokens.filter { it.mint == SKR_MINT }.fold(BigDecimal.ZERO) { a, t -> a + t.uiAmount } + staked
         val nftMints = tokens
             .filter { it.programId == TOKEN_2022_PROGRAM_ID && it.decimals == 0 && it.rawAmount.compareTo(BigDecimal.ONE) == 0 }
             .map { it.mint }.distinct().take(MAX_GENESIS_CANDIDATES)
@@ -459,7 +463,7 @@ class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : Rep
         val genesis = nftMints.isNotEmpty() &&
             soft(warnings, "Seeker Genesis Token check") { rpc.getTokenGroups(nftMints) }?.values?.any { it == SEEKER_GENESIS_GROUP } == true
         val price = priceD.await()
-        if (skr.signum() == 0 && !genesis) null else SeekerHoldings(skr, price, price?.let { skr.multiply(it) }, genesis)
+        if (skr.signum() == 0 && !genesis) null else SeekerHoldings(skr, price, price?.let { skr.multiply(it) }, genesis, staked)
     }
 
     private suspend fun <T> soft(warnings: MutableList<String>, what: String, f: suspend () -> T): T? =

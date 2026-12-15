@@ -328,6 +328,35 @@ class SolanaRpc(
     }
 
     /**
+     * SKR staked by [owner] in the SKR staking program (all Guardians), in SKR. `getProgramAccounts` on the
+     * user-stake accounts (size + owner filter), then one `getMultipleAccounts` for their config share price.
+     */
+    suspend fun getSkrStaked(owner: String): BigDecimal {
+        val cfg = JSONObject().put("encoding", "base64").put(
+            "filters",
+            JSONArray()
+                .put(JSONObject().put("dataSize", SkrStaking.USER_STAKE_SIZE))
+                .put(JSONObject().put("memcmp", JSONObject().put("offset", SkrStaking.OWNER_OFFSET).put("bytes", owner))),
+        )
+        val stakes = (call("getProgramAccounts", JSONArray().put(SKR_STAKING_PROGRAM_ID).put(cfg)) as JSONArray).objects().mapNotNull { e ->
+            val data = e.optJSONObject("account")?.optJSONArray("data")?.optString(0) ?: return@mapNotNull null
+            SkrStaking.parseUserStake(Base64.getDecoder().decode(data))
+        }
+        if (stakes.isEmpty()) return BigDecimal.ZERO
+        val configs = stakes.map { it.config }.distinct()
+        val r = call("getMultipleAccounts", JSONArray().put(JSONArray(configs)).put(JSONObject().put("encoding", "base64"))) as JSONObject
+        val values = r.optJSONArray("value") ?: JSONArray()
+        val prices = configs.mapIndexedNotNull { i, c ->
+            val data = values.optJSONObject(i)?.optJSONArray("data")?.optString(0) ?: return@mapIndexedNotNull null
+            SkrStaking.parseSharePrice(Base64.getDecoder().decode(data))?.let { c to it }
+        }.toMap()
+        return stakes.fold(BigDecimal.ZERO) { a, s ->
+            val price = prices[s.config] ?: throw IOException("SKR staking config unreadable")
+            a + SkrStaking.stakedSkr(s.shares, price)
+        }
+    }
+
+    /**
      * Token-2022 group membership of [mints]: mint -> group address from the `tokenGroupMember` extension
      * (`getMultipleAccounts`, jsonParsed, 100 per call). Mints without the extension are absent.
      */
