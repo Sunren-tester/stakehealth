@@ -172,6 +172,22 @@ data class Report(
     val warnings: List<String>,
     /** Inputs of the per-epoch reward estimate (inflation, staked fraction, epoch length); null if unavailable. */
     val rewardModel: RewardModel? = null,
+    /** SKR balance and Seeker Genesis Token; null when the wallet holds neither. */
+    val seeker: SeekerHoldings? = null,
+)
+
+/** Seeker mint of the SKR token (SPL Token, 6 decimals). */
+const val SKR_MINT = "SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3"
+
+/** Token-2022 group every Seeker Genesis Token mint is a member of ("Seeker Genesis Token", SeekerGT). */
+const val SEEKER_GENESIS_GROUP = "GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te"
+
+/** Seeker-specific holdings of a wallet. [skrUsd] / [skrPriceUsd] are null if the price is unavailable. */
+data class SeekerHoldings(
+    val skr: BigDecimal,
+    val skrPriceUsd: BigDecimal?,
+    val skrUsd: BigDecimal?,
+    val genesisToken: Boolean,
 )
 
 /** LST classification and exit-impact math (pure). */
@@ -309,6 +325,7 @@ class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : Rep
         onProgress(Step.TokenPrices)
         val solUsd = solUsdD.await()
         val lstsD = async { lsts(tokensD.await(), solUsd, warnings) }
+        val seekerD = async { seeker(tokensD.await(), warnings) }
 
         val (rewards, rewardsKnown) = rewardsD.await()
         val vEntries = validatorEntriesD.await()
@@ -360,6 +377,7 @@ class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : Rep
             stakeAccounts = entries,
             validators = vEntries,
             lsts = lstsD.await(),
+            seeker = seekerD.await(),
             warnings = synchronized(warnings) { warnings.toList() },
             rewardModel = rewardModel,
         )
@@ -431,6 +449,19 @@ class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : Rep
         }.sortedByDescending { it.valueUsd ?: BigDecimal.ZERO }
     }
 
+    /** SKR balance (priced by CoinGecko) and whether a Seeker Genesis Token (Token-2022 group member) is held. */
+    private suspend fun seeker(tokens: List<TokenBalance>, warnings: MutableList<String>): SeekerHoldings? = coroutineScope {
+        val skr = tokens.filter { it.mint == SKR_MINT }.fold(BigDecimal.ZERO) { a, t -> a + t.uiAmount }
+        val nftMints = tokens
+            .filter { it.programId == TOKEN_2022_PROGRAM_ID && it.decimals == 0 && it.rawAmount.compareTo(BigDecimal.ONE) == 0 }
+            .map { it.mint }.distinct().take(MAX_GENESIS_CANDIDATES)
+        val priceD = async { if (skr.signum() > 0) soft(warnings, "SKR price") { gecko.tokenUsd(SKR_MINT) } else null }
+        val genesis = nftMints.isNotEmpty() &&
+            soft(warnings, "Seeker Genesis Token check") { rpc.getTokenGroups(nftMints) }?.values?.any { it == SEEKER_GENESIS_GROUP } == true
+        val price = priceD.await()
+        if (skr.signum() == 0 && !genesis) null else SeekerHoldings(skr, price, price?.let { skr.multiply(it) }, genesis)
+    }
+
     private suspend fun <T> soft(warnings: MutableList<String>, what: String, f: suspend () -> T): T? =
         try {
             f()
@@ -450,6 +481,9 @@ class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : Rep
             Result.failure(e)
         }
 }
+
+/** Token-2022 NFTs checked for Seeker Genesis Token membership (getMultipleAccounts batches of 100). */
+private const val MAX_GENESIS_CANDIDATES = 300
 
 /** Solana's inflation schedule counts a year as slots at a nominal 400 ms. */
 private const val NOMINAL_INFLATION_SLOT_MS = 400L

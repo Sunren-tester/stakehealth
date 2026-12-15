@@ -7,7 +7,7 @@ Data" hackathon (Superteam Earn).
 
 **Demo video (Seeker, mainnet):** https://youtube.com/shorts/2uPSAvL8y2E
 
-**Download APK:** [apk/stake-health-0.1.0.apk](apk/stake-health-0.1.0.apk) (signed release, SHA-256 `4e9655039a195188c1708d43ccf54840b37f63cc57185b2fe8788041fcf07914`).
+**Download APK:** [apk/stake-health-0.2.0.apk](apk/stake-health-0.2.0.apk) (signed release 0.2.0, SHA-256 `9242c476b428af4676ac9562eac05bcc47ce5ed738e1d2d60afb22311c660508`). 0.2.0 adds the Seeker card (SKR and Seeker Genesis Token). The demo video shows 0.1.0, which is still in `apk/`.
 
 Package `app.stakehealth.seeker`. No keys in the app, no backend. The wallet signs
 only in two flows the user starts, and the app shows exactly what will be signed before each.
@@ -47,6 +47,11 @@ Stake Health checks the commission *history*.
   blocked if the simulation fails. A review older than 30 s is rebuilt and re-simulated before the wallet opens.
   After `signAndSendTransactions`, the app polls `getSignatureStatuses` until confirmed (60 s timeout) and links
   the transaction on Solscan.
+- **Seeker card.** If the wallet holds SKR, the report shows the balance and its USD value (CoinGecko
+  `simple/token_price/solana` for mint `SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3`, with attribution). If it holds a
+  Seeker Genesis Token, the card shows "Seeker Genesis Token ✓ (verified on-chain)". The check reads the wallet's
+  Token-2022 NFTs with `getMultipleAccounts` and looks for a `tokenGroupMember` extension whose group is the Seeker
+  Genesis Token collection `GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te`.
 - **Rewards lost (estimate).** For stake at a rugging validator (one epoch per rug cycle), or with no reward last
   epoch: stake × staker inflation rate (`getInflationRate().validator`) ÷ staked share of supply (sum of
   `activatedStake` / `getSupply().total`) × epoch length in years (slots × measured slot time / 365.25 days) ×
@@ -69,6 +74,7 @@ Stake Health checks the commission *history*.
 | Data | Source | Use |
 |---|---|---|
 | SOL/USD | CoinGecko `simple/price` (keyless) | USD totals for stake and holdings |
+| SKR/USD | CoinGecko `simple/token_price/solana` (keyless) | Value of the wallet's SKR on the Seeker card |
 | Token price, symbol, name | GeckoTerminal `tokens/multi` (keyless) | Identify LSTs among the wallet's tokens |
 | LST price in SOL, pool list and reserves | GeckoTerminal token pools (keyless) | Price in SOL from the largest SOL pool; pool liquidity |
 
@@ -80,7 +86,7 @@ pools and aggregator routing, so the real impact can be lower or higher. The UI 
 exit as risky when the estimate exceeds 1% or no pool liquidity data exists. It is not a quote.
 
 Attribution (CoinGecko attribution guide): every place that shows a CoinGecko price (USD totals, LST section,
-rewards-lost estimate) has a tappable "Price data by CoinGecko" link to https://www.coingecko.com. Every LST card
+rewards-lost estimate, Seeker card) has a tappable "Price data by CoinGecko" link to https://www.coingecko.com. Every LST card
 has "Pool data: GeckoTerminal by CoinGecko". Settings credits CoinGecko, GeckoTerminal and Solana JSON-RPC. All
 endpoints are keyless, and the APK contains no API key.
 
@@ -174,6 +180,8 @@ A signed release build reads its keystore from a properties file outside the rep
 - **Phone-only features:** local push notifications from an hourly background check (WorkManager) that warn
   as soon as a validator raises its commission (for the rug pattern we found, ~13 h before rewards are paid),
   plus a healthy-epoch streak.
+- **Seeker-specific:** SKR balance valued with CoinGecko and an on-chain check for the Seeker Genesis Token
+  (Token-2022 group membership).
 - **On-chain data:** stake and vote accounts decoded from raw bytes, commission-change transactions of the
   validator's withdraw authority, inflation rewards, epoch timing, all read from Solana JSON-RPC on the phone.
 

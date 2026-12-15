@@ -106,7 +106,14 @@ data class SignatureStatus(val confirmationStatus: String?, val err: String?) {
 data class SignatureInfo(val signature: String, val slot: Long, val blockTime: Long?, val failed: Boolean)
 
 /** A non-closed SPL token account balance (jsonParsed). */
-data class TokenBalance(val account: String, val mint: String, val rawAmount: BigDecimal, val decimals: Int) {
+data class TokenBalance(
+    val account: String,
+    val mint: String,
+    val rawAmount: BigDecimal,
+    val decimals: Int,
+    /** Owning token program ([TOKEN_PROGRAM_ID] or [TOKEN_2022_PROGRAM_ID]); empty if unknown. */
+    val programId: String = "",
+) {
     val uiAmount: BigDecimal get() = rawAmount.movePointLeft(decimals)
 }
 
@@ -315,8 +322,33 @@ class SolanaRpc(
                 mint = info.getString("mint"),
                 rawAmount = amt.optString("amount", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO,
                 decimals = amt.optInt("decimals"),
+                programId = programId,
             )
         }
+    }
+
+    /**
+     * Token-2022 group membership of [mints]: mint -> group address from the `tokenGroupMember` extension
+     * (`getMultipleAccounts`, jsonParsed, 100 per call). Mints without the extension are absent.
+     */
+    suspend fun getTokenGroups(mints: List<String>): Map<String, String> {
+        val out = HashMap<String, String>()
+        for (chunk in mints.distinct().chunked(100)) {
+            val params = JSONArray().put(JSONArray(chunk)).put(JSONObject().put("encoding", "jsonParsed"))
+            val r = call("getMultipleAccounts", params) as JSONObject
+            val values = r.optJSONArray("value") ?: continue
+            chunk.forEachIndexed { i, mint ->
+                val exts = values.optJSONObject(i)?.optJSONObject("data")?.optJSONObject("parsed")
+                    ?.optJSONObject("info")?.optJSONArray("extensions") ?: return@forEachIndexed
+                for (j in 0 until exts.length()) {
+                    val e = exts.optJSONObject(j) ?: continue
+                    if (e.optString("extension") == "tokenGroupMember") {
+                        e.optJSONObject("state")?.optString("group")?.takeIf { it.isNotEmpty() }?.let { out[mint] = it }
+                    }
+                }
+            }
+        }
+        return out
     }
 
     /** `getInflationRate().validator`: annual inflation paid to stakers, e.g. 0.0395. */

@@ -50,6 +50,9 @@
     <string name="report_not_earning">Not earning</string>
     <string name="report_no_issues">No problems found.</string>
     <string name="report_open_validator">Tap for validator details</string>
+    <string name="seeker_title">Seeker</string>
+    <string name="seeker_genesis">Seeker Genesis Token ✓ (verified on-chain)</string>
+    <string name="seeker_skr_price">1 SKR = $%1$s</string>
     <string name="report_lst_title">Liquid staking tokens</string>
     <string name="report_lst_price_sol">1 %1$s = %2$s SOL</string>
     <string name="report_lst_value">Value %1$s</string>

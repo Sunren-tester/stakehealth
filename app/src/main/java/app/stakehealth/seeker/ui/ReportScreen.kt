@@ -34,6 +34,7 @@ import app.stakehealth.seeker.R
 import app.stakehealth.seeker.core.LostRewards
 import app.stakehealth.seeker.core.RugVerdict
 import app.stakehealth.seeker.core.WatchState
+import app.stakehealth.seeker.data.SeekerHoldings
 import app.stakehealth.seeker.data.LstHolding
 import app.stakehealth.seeker.data.Report
 import app.stakehealth.seeker.data.StakeEntry
@@ -143,6 +144,7 @@ private fun ReportContent(
         }
         items(rugBanners(r)) { Banner(it.resolve()) }
         item { Header(r) }
+        r.seeker?.let { sk -> item { SeekerCard(sk) } }
         if (proof != ProofState.None) item { ProofCard(proof, onSignProof) }
         item {
             val entry = watch.entry(r.wallet)
@@ -290,6 +292,25 @@ private fun LstCard(h: LstHolding) {
         h.topPoolName?.let { Text(stringResource(R.string.report_lst_pool, it), style = MaterialTheme.typography.bodySmall, color = Palette.Muted) }
         if (h.exitRisk) Text(stringResource(R.string.report_lst_risk), style = MaterialTheme.typography.labelLarge, color = Palette.Fair)
         GeckoTerminalAttribution()
+    }
+}
+
+/** Seeker-only holdings: the Seeker Genesis Token (checked on-chain) and SKR valued with CoinGecko. */
+@Composable
+private fun SeekerCard(s: SeekerHoldings) {
+    SectionCard {
+        Text(stringResource(R.string.seeker_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        if (s.genesisToken) {
+            Text(stringResource(R.string.seeker_genesis), style = MaterialTheme.typography.bodyLarge, color = Palette.Good, fontWeight = FontWeight.SemiBold)
+        }
+        if (s.skr.signum() > 0) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${Format.amount(s.skr, 2)} SKR", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                s.skrUsd?.let { Text(stringResource(R.string.report_lst_value, Format.usd(it)), style = MaterialTheme.typography.titleMedium) }
+            }
+            s.skrPriceUsd?.let { Text(stringResource(R.string.seeker_skr_price, it.stripTrailingZeros().round(java.math.MathContext(4)).toPlainString()), style = MaterialTheme.typography.bodyMedium) }
+            CoinGeckoAttribution()
+        }
     }
 }
 

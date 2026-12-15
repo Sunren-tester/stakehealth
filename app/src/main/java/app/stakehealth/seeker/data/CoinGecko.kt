@@ -54,6 +54,13 @@ class CoinGecko(
             ?: throw GeckoError("simple/price: no solana.usd")
     }
 
+    /** USD price of a Solana token by mint (CoinGecko `simple/token_price/solana`); null if CoinGecko has none. */
+    suspend fun tokenUsd(mint: String): BigDecimal? {
+        val o = get("$coingeckoBase/simple/token_price/solana?contract_addresses=$mint&vs_currencies=usd")
+        val key = o.keys().asSequence().firstOrNull { it.equals(mint, ignoreCase = true) } ?: return null
+        return o.optJSONObject(key)?.optString("usd")?.toBigDecimalOrNull()
+    }
+
     /**
      * Symbol, name and prices for [mints]. One `tokens/multi` call per [GECKO_MULTI_BATCH] mints, then one
      * `pools` call per mint. With [solUsdHint], the pools call is skipped for mints whose token price is

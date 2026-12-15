@@ -191,4 +191,39 @@ class RepositoryTest {
     private companion object {
         const val USDC_MINT = World.USDC
     }
+
+    @Test fun seekerHoldings() = runBlocking {
+        val genesisMint = "GenesisMint11111111111111111111111111111111"
+        val otherNft = "OtherNftMint1111111111111111111111111111111"
+        chain.rpc["getTokenAccountsByOwner"] = { p ->
+            val value = if (p.getJSONObject(1).getString("programId") == TOKEN_PROGRAM_ID) {
+                JSONArray().put(World.tokenAccount(SKR_MINT, "12345670000", 6, "TokS"))
+            } else {
+                JSONArray().put(World.tokenAccount(otherNft, "1", 0, "TokN")).put(World.tokenAccount(genesisMint, "1", 0, "TokG"))
+            }
+            rpcResult(JSONObject().put("context", JSONObject().put("slot", World.SLOT)).put("value", value))
+        }
+        chain.rpc["getMultipleAccounts"] = { p ->
+            val mints = p.getJSONArray(0)
+            val value = JSONArray()
+            for (k in 0 until mints.length()) {
+                val group = if (mints.getString(k) == genesisMint) SEEKER_GENESIS_GROUP else "SomeOtherGroup111111111111111111111111111111"
+                val ext = JSONArray().put(JSONObject().put("extension", "tokenGroupMember").put("state", JSONObject().put("group", group).put("mint", mints.getString(k))))
+                value.put(JSONObject().put("data", JSONObject().put("parsed", JSONObject().put("info", JSONObject().put("extensions", ext)))))
+            }
+            rpcResult(JSONObject().put("context", JSONObject().put("slot", World.SLOT)).put("value", value))
+        }
+        chain.http["/cg/simple/token_price/solana"] = { json(JSONObject().put(SKR_MINT.lowercase(), JSONObject().put("usd", 0.008))) }
+
+        val s = repo().report(World.wallet).seeker!!
+        assertEquals(0, BigDecimal("12345.67").compareTo(s.skr))
+        assertEquals(0, BigDecimal("0.008").compareTo(s.skrPriceUsd))
+        assertEquals(0, BigDecimal("98.76536").compareTo(s.skrUsd))
+        assertTrue(s.genesisToken)
+    }
+
+    @Test fun noSeekerHoldings() = runBlocking {
+        assertNull(repo().report(World.wallet).seeker)
+        assertFalse(chain.rpcMethods.contains("getMultipleAccounts"))
+    }
 }
