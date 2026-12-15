@@ -5,6 +5,8 @@ It reads your stake accounts and your liquid staking tokens (LSTs) straight from
 and warns you before a validator takes your rewards. Built for the "Long Tail: Seeker Mobile Apps with CoinGecko
 Data" hackathon (Superteam Earn).
 
+**Demo video (Seeker, mainnet):** https://youtube.com/shorts/2uPSAvL8y2E
+
 **Download APK:** [apk/stake-health-0.1.0.apk](apk/stake-health-0.1.0.apk) (signed release, SHA-256 `4e9655039a195188c1708d43ccf54840b37f63cc57185b2fe8788041fcf07914`).
 It is also attached to the [GitHub releases](../../releases) when published.
 
