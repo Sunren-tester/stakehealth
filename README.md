@@ -8,7 +8,6 @@ Data" hackathon (Superteam Earn).
 **Demo video (Seeker, mainnet):** https://youtube.com/shorts/2uPSAvL8y2E
 
 **Download APK:** [apk/stake-health-0.1.0.apk](apk/stake-health-0.1.0.apk) (signed release, SHA-256 `4e9655039a195188c1708d43ccf54840b37f63cc57185b2fe8788041fcf07914`).
-It is also attached to the [GitHub releases](../../releases) when published.
 
 Package `app.stakehealth.seeker`. No keys in the app, no backend. The wallet signs
 only in two flows the user starts, and the app shows exactly what will be signed before each.
