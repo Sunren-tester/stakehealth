@@ -181,7 +181,7 @@ Taken on a Solana Seeker (mainnet, 15 Dec 2026).
 
 | Live commission rug detected | Sign to verify (MWA) | Stake report + unstake |
 |---|---|---|
-| <img src="screenshots/Screenshot_3.png" width="260"> | <img src="screenshots/Screenshot_1.png" width="260"> | <img src="screenshots/Screenshot_22.png" width="260"> |
+| <img src="screenshots/Screenshot_3.png" width="260"> | <img src="screenshots/Screenshot_11.png" width="260"> | <img src="screenshots/Screenshot_22.png" width="260"> |
 
 ## What was built during the hackathon
 Everything in this repository was written from 5 Dec 2026 onward. It started as a stake-health research
