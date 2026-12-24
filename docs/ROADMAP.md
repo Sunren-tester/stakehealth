@@ -21,7 +21,7 @@ date.
 
 ## Backlog
 
-### P0: V1.1, before anything else
+### P0: V1.1, before anything else (done in branch `stake-health-v2`; device test open)
 | ID | Task | Closes |
 |---|---|---|
 | T-101 | Commission model: value at each epoch start, charged, displayed, pending, epoch it applies from; in basis points | C2, H3, M4 |
@@ -35,10 +35,10 @@ date.
 | T-109 | All tests listed in Phase 1.4, with fixtures from `research/` | - |
 | T-110 | Bouncy Castle update; remove test activities from the APK | M10, M11 |
 
-### P1: V1.1, performance
+### P1: V1.1, performance (done; the owner's RPC was not measured)
 | ID | Task |
 |---|---|
-| T-120 | Room cache, last-updated time, offline view |
+| T-120 | Local cache, last-updated time, offline view (files instead of Room, see D9) |
 | T-121 | `getMultipleAccounts` for vote accounts, partial results on screen |
 | T-122 | Measure p50 and p95 on the public RPC and the owner's RPC, conditions recorded |
 | T-123 | RPC endpoint check by genesis hash |

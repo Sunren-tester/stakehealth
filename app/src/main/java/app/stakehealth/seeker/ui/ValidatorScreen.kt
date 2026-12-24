@@ -24,9 +24,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.stakehealth.seeker.R
-import app.stakehealth.seeker.core.RugVerdict
+import app.stakehealth.seeker.core.CommissionAssessment
+import app.stakehealth.seeker.core.CommissionRule
+import app.stakehealth.seeker.core.Evidence
+import app.stakehealth.seeker.core.EvidenceKind
 import app.stakehealth.seeker.core.WatchState
-import app.stakehealth.seeker.data.RUG_SIGNATURE_LIMIT
+import app.stakehealth.seeker.data.HISTORY_SIGNATURE_LIMIT
 import app.stakehealth.seeker.data.ValidatorEntry
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -85,18 +88,17 @@ private fun ValidatorContent(
 ) {
     val ctx = LocalContext.current
     val vote = v.vote
-    val rows = Format.historyRows(v.commissionHistory, v.rug)
+    val rows = v.history?.let(Format::historyRows).orEmpty()
+    val ageMs = direct?.updatedAtMs?.let { System.currentTimeMillis() - it } ?: 0
 
     LazyColumn(modifier.fillMaxSize(), contentPadding = ScreenPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        direct?.refreshError?.let { f ->
-            item { Text(stringResource(R.string.report_refresh_failed, Texts.failure(f).resolve()), color = Palette.Bad) }
-        }
+        if (direct != null) item { StatusLine(direct.updatedAtMs, direct.refreshing, direct.refreshError) }
         direct?.validator?.let { r ->
             item {
                 SectionCard {
                     Text(stringResource(R.string.report_epoch, r.epoch), style = MaterialTheme.typography.titleSmall)
                     LinearProgressIndicator(progress = { Format.epochProgress(r.slotIndex, r.slotsInEpoch) }, modifier = Modifier.fillMaxWidth())
-                    val left = Format.approxDuration(Format.epochRemainingMs(r.slotIndex, r.slotsInEpoch, r.slotTimeMs))
+                    val left = Format.approxDuration(Format.epochRemainingMs(r.slotIndex, r.slotsInEpoch, r.slotTimeMs, ageMs))
                     Text(
                         if (left != null) stringResource(R.string.report_epoch_ends, left) else stringResource(R.string.report_epoch_ends_unknown),
                         style = MaterialTheme.typography.bodyMedium,
@@ -110,8 +112,10 @@ private fun ValidatorContent(
                 Field(stringResource(R.string.validator_withdrawer), v.voteAccount?.authorizedWithdrawer ?: stringResource(R.string.validator_unknown), mono = true)
                 Field(
                     stringResource(R.string.validator_commission),
-                    v.info?.commission?.let { stringResource(R.string.validator_percent, it) } ?: stringResource(R.string.validator_unknown),
+                    (v.commission?.displayedBps ?: v.info?.commissionBps)?.let(Format::bps) ?: stringResource(R.string.validator_unknown),
                 )
+                Field(stringResource(R.string.validator_charged), chargedText(v.commission))
+                nextText(v.commission)?.let { Field(stringResource(R.string.validator_next), it) }
                 Field(
                     stringResource(R.string.validator_status),
                     when {
@@ -130,29 +134,23 @@ private fun ValidatorContent(
         }
         item { watchToggle() }
         item { SectionTitle(stringResource(R.string.validator_rug_title)) }
-        item {
-            val bad = v.rug?.verdict == RugVerdict.SYSTEMATIC || v.rug?.verdict == RugVerdict.ACTIVE
-            val text = Texts.rugVerdict(v.rug, v.rug?.let { Format.rugPeakPercent(it, v.commissionHistory) } ?: 0).resolve()
-            Text(
-                text,
-                style = MaterialTheme.typography.bodyLarge,
-                color = when {
-                    bad -> Palette.Bad
-                    v.rug?.verdict == RugVerdict.WARNING -> Palette.Fair
-                    else -> MaterialTheme.colorScheme.onSurface
-                },
-                fontWeight = if (bad) FontWeight.SemiBold else FontWeight.Normal,
-            )
+        val c = v.commission
+        if (c == null) {
+            item { Text(stringResource(R.string.validator_checking), style = MaterialTheme.typography.bodyLarge) }
+        } else {
+            if (c.evidence.isEmpty()) item { Text(stringResource(R.string.evidence_none), style = MaterialTheme.typography.bodyLarge) }
+            items(c.evidence) { EvidenceCard(it) }
+            item { Text(stringResource(R.string.evidence_disclaimer), style = MaterialTheme.typography.bodySmall, color = Palette.Muted) }
         }
         item { SectionTitle(stringResource(R.string.validator_history_title)) }
         item {
             Text(
-                stringResource(R.string.validator_history_note, RUG_SIGNATURE_LIMIT),
+                stringResource(R.string.validator_history_note, HISTORY_SIGNATURE_LIMIT),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
             )
         }
         v.error?.let { e -> item { Text(stringResource(R.string.validator_history_error, e), color = Palette.Fair) } }
-        if (rows.isEmpty() && v.error == null) {
+        if (rows.isEmpty() && v.error == null && v.history != null) {
             item { Text(stringResource(R.string.validator_history_empty), style = MaterialTheme.typography.bodyMedium) }
         }
         items(rows) { row -> HistoryCard(row, onOpenTx = { sig -> openUrl(ctx, Format.solscanTx(sig)) }) }
@@ -163,20 +161,54 @@ private fun ValidatorContent(
     }
 }
 
+/** Charged commission per closed epoch, newest first, or why it is not known. */
+@Composable
+private fun chargedText(c: CommissionAssessment?): String {
+    if (c == null) return stringResource(R.string.validator_checking)
+    val rows = c.payouts.mapNotNull { p -> p.chargedBps?.let { p.epoch to it } }
+    if (rows.isEmpty()) return stringResource(R.string.validator_charged_unavailable, Texts.gap(c.gap).resolve())
+    return rows.map { (e, bps) -> stringResource(R.string.validator_charged_row, e, Format.bps(bps)) }.joinToString("\n")
+}
+
+/** Rates of the running and the next epoch: already decided, whatever the validator shows now. */
+@Composable
+private fun nextText(c: CommissionAssessment?): String? {
+    if (c == null) return null
+    val rows = listOf(c.currentEpoch to c.currentEpochBps, c.currentEpoch + 1 to c.nextEpochBps).mapNotNull { (e, bps) -> bps?.let { e to it } }
+    return rows.map { (e, bps) -> stringResource(R.string.validator_next_row, e, Format.bps(bps)) }.joinToString("\n").ifEmpty { null }
+}
+
+@Composable
+private fun EvidenceCard(e: Evidence) {
+    val color = when (e.kind) {
+        EvidenceKind.CONFIRMED_REDUCTION, EvidenceKind.REPEATED_PATTERN -> Palette.Bad
+        EvidenceKind.SCHEDULED_INCREASE, EvidenceKind.EFFECTIVE_INCREASE -> Palette.Fair
+        EvidenceKind.COMMISSION_CHANGED, EvidenceKind.INSUFFICIENT_DATA -> MaterialTheme.colorScheme.onSurface
+    }
+    SectionCard {
+        Text(Texts.evidenceTitle(e).resolve(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = color)
+        Text(Texts.evidenceBody(e).resolve(), style = MaterialTheme.typography.bodyLarge)
+        if (e.kind != EvidenceKind.INSUFFICIENT_DATA) {
+            Text(
+                stringResource(R.string.evidence_source, Texts.source(e.source).resolve(), Texts.confidence(e.confidence).resolve()),
+                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+            )
+        }
+    }
+}
+
 @Composable
 private fun HistoryCard(row: HistoryRow, onOpenTx: (String) -> Unit) {
-    val color = if (row.role != null) Palette.Bad else MaterialTheme.colorScheme.onSurface
     SectionCard {
         Text(
-            stringResource(R.string.validator_history_change, row.fromPercent?.let { "$it%" } ?: stringResource(R.string.unknown_percent), row.toPercent),
-            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = color,
+            stringResource(R.string.validator_history_change, row.fromBps?.let(Format::bps) ?: stringResource(R.string.unknown_percent), Format.bps(row.toBps)),
+            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
         )
         Text(stringResource(R.string.validator_history_row, row.epoch, Format.integer(row.slotIndex)), style = MaterialTheme.typography.bodyMedium)
-        when (row.role) {
-            RugRole.RAISE_BEFORE_BOUNDARY -> Text(stringResource(R.string.validator_history_raise), color = Palette.Bad, style = MaterialTheme.typography.labelLarge)
-            RugRole.LOWER_AFTER_BOUNDARY -> Text(stringResource(R.string.validator_history_lower), color = Palette.Bad, style = MaterialTheme.typography.labelLarge)
-            null -> Unit
-        }
+        Text(
+            stringResource(R.string.validator_history_applies, CommissionRule.firstRewardEpoch(row.epoch)),
+            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+        )
         row.change.signature?.let { sig ->
             TextButton(onClick = { onOpenTx(sig) }, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.validator_open_tx) + " " + Format.shortAddress(sig))

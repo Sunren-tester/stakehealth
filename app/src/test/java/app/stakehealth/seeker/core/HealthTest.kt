@@ -4,17 +4,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** Mirrors the Rust tests in scanner/crates/stakehealth/src/lib.rs. */
+/** Rules without commission; that part is in [CommissionTest]. */
 class HealthTest {
     private fun v(vote: String, stake: Long, credits: Long) = Validator(
-        vote = vote, commission = 5, delinquent = false,
+        vote = vote, delinquent = false,
         activatedStake = stake.toULong(), creditsLastEpoch = (credits * stake).toULong(),
     )
 
     private fun acct(voter: String) = StakeAccount(
         pubkey = "S", voter = voter, stakeLamports = 10_000_000_000uL,
         activationEpoch = 100uL, deactivationEpoch = U64_MAX,
-        lastReward = LastReward(1_000_000uL, 5),
+        lastReward = LastReward(1_000_000uL),
     )
 
     private val med = 1_000_000_000_000uL
@@ -28,8 +28,8 @@ class HealthTest {
     }
 
     @Test fun superminorityHandlesU64StakesWithoutOverflow() {
-        val big = Validator("A", 5, false, U64_MAX, 0uL)
-        val s = superminority(listOf(big, Validator("B", 5, false, U64_MAX, 0uL), Validator("C", 5, false, U64_MAX, 0uL)))
+        val big = Validator("A", false, U64_MAX, 0uL)
+        val s = superminority(listOf(big, Validator("B", false, U64_MAX, 0uL), Validator("C", false, U64_MAX, 0uL)))
         assertEquals(setOf("A", "B"), s)
     }
 
@@ -40,9 +40,9 @@ class HealthTest {
     }
 
     @Test fun perfUsesWideMathAndSaturates() {
-        assertEquals(U64_MAX, Validator("A", 0, false, 1uL, U64_MAX).perf())
-        assertEquals(1_000_000_000uL, Validator("A", 0, false, U64_MAX, U64_MAX).perf())
-        assertEquals(0uL, Validator("A", 0, false, 0uL, 5uL).perf())
+        assertEquals(U64_MAX, Validator("A", false, 1uL, U64_MAX).perf())
+        assertEquals(1_000_000_000uL, Validator("A", false, U64_MAX, U64_MAX).perf())
+        assertEquals(0uL, Validator("A", false, 0uL, 5uL).perf())
     }
 
     @Test fun healthyAccountScores100() {
@@ -55,8 +55,6 @@ class HealthTest {
             Triple(acct("V"), v("V", 10, 1000).copy(delinquent = true), emptySet<String>()) to 0,
             Triple(acct("V"), v("V", 10, 900), emptySet<String>()) to 90, // 90% -> -10
             Triple(acct("V"), v("V", 10, 100), emptySet<String>()) to 60, // capped at -40
-            Triple(acct("V"), v("V", 10, 1000).copy(commission = 10), emptySet<String>()) to 70,
-            Triple(acct("V"), v("V", 10, 1000).copy(commission = 100), emptySet<String>()) to 40, // raised from 5 and >= 50
             Triple(acct("V").copy(lastReward = null), v("V", 10, 1000), emptySet<String>()) to 80,
             Triple(acct("V"), v("V", 10, 1000), sm) to 90,
         )
@@ -66,12 +64,12 @@ class HealthTest {
     }
 
     @Test fun flagsCarryDetails() {
-        val h = assess(acct("V"), v("V", 10, 900).copy(commission = 100), med, setOf("V"), 200uL)
+        val h = assess(acct("V"), v("V", 10, 900), med, setOf("V"), 200uL)
         assertEquals(
-            listOf(Flag.LowCredits(90uL), Flag.CommissionRaised(5, 100), Flag.HighCommission(100), Flag.Superminority),
+            listOf(Flag.LowCredits(90uL), Flag.Superminority),
             h.flags,
         )
-        assertEquals(20, h.score) // 100 - 10 - 30 - 30 - 10
+        assertEquals(80, h.score) // 100 - 10 - 10
     }
 
     @Test fun nonEarningAccountsHaveNoScore() {
@@ -92,7 +90,7 @@ class HealthTest {
     }
 
     @Test fun zeroRewardCountsAsNoReward() {
-        val a = acct("V").copy(lastReward = LastReward(0uL, 5))
+        val a = acct("V").copy(lastReward = LastReward(0uL))
         assertEquals(listOf(Flag.NoRewardLastEpoch), assess(a, v("V", 10, 1000), med, emptySet(), 200uL).flags)
     }
 

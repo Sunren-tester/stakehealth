@@ -2,7 +2,7 @@ package app.stakehealth.seeker.ui
 
 import app.stakehealth.seeker.core.Base58
 import app.stakehealth.seeker.core.CommissionChange
-import app.stakehealth.seeker.core.RugReport
+import app.stakehealth.seeker.core.CommissionHistory
 import app.stakehealth.seeker.core.epochOf
 import app.stakehealth.seeker.core.slotIndex
 import app.stakehealth.seeker.data.Report
@@ -65,10 +65,14 @@ object Format {
     fun epochProgress(slotIndex: Long, slotsInEpoch: Long): Float =
         if (slotsInEpoch <= 0) 0f else (slotIndex.coerceIn(0, slotsInEpoch).toFloat() / slotsInEpoch)
 
-    /** Milliseconds until the epoch ends at the measured [slotTimeMs]; null if unknown. */
-    fun epochRemainingMs(slotIndex: Long, slotsInEpoch: Long, slotTimeMs: Long?): Long? {
+    /**
+     * Milliseconds until the epoch ends at the measured [slotTimeMs], for data read [ageMs] ago; null if unknown or if
+     * that epoch is over by now.
+     */
+    fun epochRemainingMs(slotIndex: Long, slotsInEpoch: Long, slotTimeMs: Long?, ageMs: Long = 0): Long? {
         if (slotTimeMs == null || slotTimeMs <= 0) return null
-        return (slotsInEpoch - slotIndex).coerceAtLeast(0) * slotTimeMs
+        val left = (slotsInEpoch - slotIndex).coerceAtLeast(0) * slotTimeMs - ageMs.coerceAtLeast(0)
+        return if (ageMs > 0 && left <= 0) null else left
     }
 
     /** "~13 h" from one hour on (rounded), "~45 min" below; null in, null out. */
@@ -91,30 +95,24 @@ object Format {
     fun solscanAccount(address: String) = "https://solscan.io/account/$address"
     fun solscanTx(signature: String) = "https://solscan.io/tx/$signature"
 
-    /** Commission history rows, oldest first, with rug-cycle roles marked. */
-    fun historyRows(changes: List<CommissionChange>, rug: RugReport?): List<HistoryRow> {
-        val raises = rug?.cycles?.map { it.raise }?.toSet().orEmpty()
-        val lowers = rug?.cycles?.map { it.lower }?.toSet().orEmpty()
-        val sorted = changes.sortedBy { it.slot }
-        return sorted.mapIndexed { i, c ->
-            HistoryRow(
-                change = c,
-                epoch = epochOf(c.slot),
-                slotIndex = slotIndex(c.slot),
-                fromPercent = sorted.getOrNull(i - 1)?.newPercent,
-                toPercent = c.newPercent,
-                role = when (c) {
-                    in raises -> RugRole.RAISE_BEFORE_BOUNDARY
-                    in lowers -> RugRole.LOWER_AFTER_BOUNDARY
-                    else -> null
-                },
-            )
-        }
+    /** Basis points as percent without trailing zeros: 500 -> "5%", 550 -> "5.5%". */
+    fun bps(bps: Int): String = BigDecimal.valueOf(bps.toLong(), 2).stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it }.toPlainString() + "%"
+
+    /** Commission changes, oldest first. */
+    fun historyRows(h: CommissionHistory): List<HistoryRow> = h.changes.mapIndexed { i, c ->
+        HistoryRow(c, epochOf(c.slot), slotIndex(c.slot), h.before(i), c.newBps)
     }
 
-    /** Highest commission (percent) the validator jumped to in a rug cycle, or its latest raise. */
-    fun rugPeakPercent(rug: RugReport, history: List<CommissionChange>): Int =
-        rug.cycles.maxOfOrNull { it.raise.newPercent } ?: history.maxByOrNull { it.slot }?.newPercent ?: 100
+    /** "just now", "5 min ago", "3 h ago", "2 days ago". */
+    fun ago(ms: Long): String {
+        val min = ms.coerceAtLeast(0) / 60_000
+        return when {
+            min < 1 -> "just now"
+            min < 60 -> "$min min ago"
+            min < 48 * 60 -> "${min / 60} h ago"
+            else -> "${min / (24 * 60)} days ago"
+        }
+    }
 
     private fun grouped(v: BigDecimal): String {
         val plain = v.toPlainString()
@@ -129,14 +127,11 @@ object Format {
 
 enum class ScoreBand { GOOD, FAIR, BAD, NOT_EARNING }
 
-enum class RugRole { RAISE_BEFORE_BOUNDARY, LOWER_AFTER_BOUNDARY }
-
 data class HistoryRow(
     val change: CommissionChange,
     val epoch: Long,
     val slotIndex: Long,
     /** Commission before this change; null for the oldest change read (history truncated). */
-    val fromPercent: Int?,
-    val toPercent: Int,
-    val role: RugRole?,
+    val fromBps: Int?,
+    val toBps: Int,
 )

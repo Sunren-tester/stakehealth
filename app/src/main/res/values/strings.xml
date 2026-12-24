@@ -22,15 +22,15 @@
     <string name="wallet_failed">Could not connect to the wallet. Try again or paste your address instead.</string>
     <string name="home_recent">Recent addresses</string>
     <string name="home_how_title">How it works</string>
-    <string name="home_how_body">Stake Health reads your stake accounts straight from the Solana blockchain and checks each validator: is it online, does it vote well, did it raise its commission, and does it secretly raise commission to 100 percent right before rewards are paid (a \"commission rug\"). It also checks how easily you could sell your liquid staking tokens. Paste a validator vote account instead of a wallet to check that validator alone. Your keys never leave your wallet: the app only asks it to sign when you tap Verify or Unstake.</string>
+    <string name="home_how_body">Stake Health reads your stake accounts straight from the Solana blockchain and checks each validator: is it online, does it vote well, and which commission it really charged. Wallets show the commission of this moment; rewards use the one that was set at the start of the epoch before. The app compares what a validator shows with what it was paid. It also checks how easily you could sell your liquid staking tokens. Paste a validator vote account instead of a wallet to check that validator alone. Your keys never leave your wallet: the app only asks it to sign when you tap Verify or Unstake.</string>
     <string name="home_invalid_address">That is not a Solana address. It should be 32 to 44 letters and digits (Base58).</string>
 
     <!-- Loading -->
     <string name="loading_title">Checking %1$s</string>
-    <string name="loading_note">This can take up to a minute on the free public RPC. A private RPC (Settings) is much faster.</string>
+    <string name="loading_note">Your accounts appear first. The commission history can take up to a minute on the free public RPC; a private RPC (Settings) is much faster.</string>
     <string name="step_epoch">Reading epoch and validators</string>
     <string name="step_stake_accounts">Stake accounts found: %1$d</string>
-    <string name="step_rewards">Reading last epoch\'s rewards</string>
+    <string name="step_rewards">Reading payouts of the last epochs</string>
     <string name="step_history">Validator commission history %1$d/%2$d</string>
     <string name="step_prices">Token prices (CoinGecko)</string>
 
@@ -45,8 +45,11 @@
     <string name="report_no_stake">No stake accounts found for this wallet.</string>
     <string name="report_validator">Validator %1$s</string>
     <string name="report_not_delegated">Not delegated</string>
-    <string name="report_commission">Commission %1$d%%</string>
-    <string name="report_commission_unknown">Commission unknown</string>
+    <string name="commission_checking">Commission shown: %1$s (checking what is charged…)</string>
+    <string name="commission_confirmed">Commission: %1$s (confirmed by the payout of epoch %2$d)</string>
+    <string name="commission_differs">Commission shown: %1$s. Charged for epoch %3$d: %2$s</string>
+    <string name="commission_shown_only">Commission shown: %1$s (charged rate not available)</string>
+    <string name="commission_unknown">Commission not available</string>
     <string name="report_not_earning">Not earning</string>
     <string name="report_no_issues">No problems found.</string>
     <string name="report_open_validator">Tap for validator details</string>
@@ -66,11 +69,20 @@
     <string name="coingecko_url" translatable="false">https://www.coingecko.com</string>
     <string name="geckoterminal_url" translatable="false">https://www.geckoterminal.com</string>
 
-    <!-- Rewards lost (estimate) -->
-    <string name="lost_rewards">≈ %1$s SOL ≈ %2$s lost in the last %3$d epochs (estimate; price: CoinGecko)</string>
-    <string name="lost_rewards_one">≈ %1$s SOL ≈ %2$s lost in the last epoch (estimate; price: CoinGecko)</string>
-    <string name="lost_rewards_no_usd">≈ %1$s SOL lost in the last %2$d epochs (estimate; USD price unavailable)</string>
-    <string name="lost_rewards_note">Estimate: stake × staker inflation rate ÷ staked share of supply × epoch length, per epoch without rewards.</string>
+    <!-- Rewards: facts, estimates and forecasts are worded differently on purpose -->
+    <plurals name="rewards_received">
+        <item quantity="one">Received for the last epoch: %2$s SOL</item>
+        <item quantity="other">Received for the last %1$d epochs: %2$s SOL</item>
+    </plurals>
+    <string name="rewards_unavailable">Rewards of the last epochs: not available</string>
+    <plurals name="rewards_missed">
+        <item quantity="one">Estimate: ≈ %2$s SOL less than at the lowest commission shown, in %1$d epoch</item>
+        <item quantity="other">Estimate: ≈ %2$s SOL less than at the lowest commission shown, in %1$d epochs</item>
+    </plurals>
+    <string name="rewards_missed_usd">(≈ %1$s; price: CoinGecko)</string>
+    <string name="rewards_at_risk">Forecast: about %1$s SOL less per epoch at %2$s, from epoch %3$d on</string>
+    <string name="rewards_at_risk_pattern">Forecast: about %1$s SOL less per epoch while %2$s applies at the start of each epoch</string>
+    <string name="rewards_note">Received = payout records, without MEV tips. The estimate uses this account\'s share of the validator\'s rewards.</string>
 
     <!-- Verify wallet (sign message) -->
     <string name="proof_title">Verify this wallet</string>
@@ -95,7 +107,7 @@
     <string name="unstake_what_program">Program: Stake (%1$s)</string>
     <string name="unstake_what_ix">Instruction: Deactivate (data 05 00 00 00)</string>
     <string name="unstake_what_fee_payer">Fee payer: %1$s</string>
-    <string name="unstake_what_blockhash">Recent blockhash: %1$s</string>
+    <string name="unstake_what_blockhash">Recent blockhash: %1$s (replaced by the newest one when your wallet opens; nothing else changes)</string>
     <string name="unstake_what_bytes">Message: %1$d bytes, SHA-256 %2$s</string>
     <string name="unstake_sign">Sign and send in wallet</string>
     <string name="unstake_cancel">Cancel</string>
@@ -104,16 +116,24 @@
     <string name="unstake_confirmed">Confirmed ✓ The stake is deactivating.</string>
     <string name="unstake_tx_failed">The transaction failed on chain: %1$s</string>
     <string name="unstake_timeout">Not confirmed within 60 s. Check the transaction on Solscan.</string>
+    <string name="unstake_expired">Not executed: the transaction expired before it reached a block. Your stake is unchanged. You can try again.</string>
+    <string name="unstake_failed_expired">The transaction expired before it was sent. Solana transactions are valid for about 30 seconds, so approve soon after the wallet opens. Your stake is unchanged.</string>
     <string name="unstake_error">Could not unstake: %1$s</string>
     <string name="unstake_signature">Transaction %1$s</string>
     <string name="unstake_open_solscan">View on Solscan</string>
     <string name="unstake_done">Done</string>
     <string name="report_warnings">Notes</string>
+    <string name="report_updated">Updated %1$s</string>
+    <string name="report_saved">Saved report from %1$s. Refreshing…</string>
+    <string name="report_offline">Offline or no answer: this is the saved report from %1$s.</string>
+    <string name="report_loading_more">Still reading: %1$s</string>
     <string name="report_refresh_failed">Refresh failed: %1$s</string>
     <string name="report_refreshing">Refreshing…</string>
+    <string name="banner_pattern_confirmed">Validator %1$s: rewards were charged at %2$s although it showed %3$s for part of the time. Seen in %4$d epochs.</string>
+    <string name="banner_pattern">Validator %1$s repeatedly changes its commission between %3$s and %2$s. The higher rate was set at the start of %4$d epochs, and that is the one that counts.</string>
+    <string name="banner_increase">Validator %1$s raised its commission from %2$s to %3$s. It applies to rewards from epoch %4$d on.</string>
+    <string name="banner_increase_unsure">Validator %1$s raised its commission from %2$s to %3$s. It can apply to rewards from epoch %4$d on.</string>
 
-    <string name="banner_rug_systematic">Validator %1$s takes %2$d%% of your rewards around every epoch boundary — %3$d times in recent history.</string>
-    <string name="banner_rug_active">Validator %1$s has raised its commission to %2$d%% this epoch, right before rewards are paid. It did this %3$d times before.</string>
 
     <!-- Epoch card, streak and watch list -->
     <string name="epoch_card">Epoch %1$d · ends in %2$s</string>
@@ -126,21 +146,19 @@
     <string name="streak_rule">+1 for each new epoch in which all your earning stake scores 80 or more; back to 0 otherwise.</string>
     <string name="watch_wallet">Watch this wallet</string>
     <string name="watch_validator">Watch this validator</string>
-    <string name="watch_note">Checks every hour in the background and notifies you if the validator goes offline, raises its commission or starts a commission rug.</string>
+    <string name="watch_note">Checks about every hour in the background and notifies you if the validator goes offline or raises its commission. Android can delay the check.</string>
     <string name="watch_limit">You can watch up to %1$d addresses. Stop watching one first.</string>
     <string name="watch_notifications_off">Notifications are turned off for Stake Health, so alerts cannot be shown. Turn them on in system settings.</string>
 
     <!-- Notifications -->
     <string name="notif_channel_name">Stake alerts</string>
-    <string name="notif_channel_desc">Validator offline, commission raised, or commission rug for watched addresses.</string>
+    <string name="notif_channel_desc">Validator offline or commission raised, for watched addresses.</string>
     <string name="alert_delinquent_title">Validator %1$s is offline</string>
     <string name="alert_delinquent_body">Validator %1$s (watched for %2$s) stopped voting. Stake delegated to it earns nothing while it is offline.</string>
-    <string name="alert_raise_title">Validator %1$s raised commission to %2$d%%</string>
-    <string name="alert_raise_body">Validator %1$s raised its commission from %2$s to %3$d%%.</string>
-    <string name="alert_raise_body_late">Validator %1$s raised its commission from %2$s to %3$d%% late in the epoch. This looks like the rug pattern: rewards are paid at epoch end in ~%4$d h.</string>
-    <string name="alert_rug_title">Commission rug in progress: %1$s at %2$d%%</string>
-    <string name="alert_rug_body">Validator %1$s raised its commission to %2$d%% this epoch and has not lowered it. Previous rug cycles seen: %3$d.</string>
-    <string name="alert_rug_body_late">Validator %1$s raised its commission to %2$d%% late in this epoch. This looks like the rug pattern: rewards are paid at epoch end in ~%4$d h. Previous rug cycles seen: %3$d.</string>
+    <string name="alert_raise_title">Validator %1$s raised commission to %2$s</string>
+    <string name="alert_raise_body">From %1$s to %2$s. It applies to rewards from epoch %3$d on. Unstaking before the end of epoch %4$d (in ~%5$d h) avoids the new rate.</string>
+    <string name="alert_raise_body_unsure">From %1$s to %2$s. It can apply to rewards from epoch %3$d on. Unstaking before the end of epoch %4$d (in ~%5$d h) avoids the new rate.</string>
+    <string name="alert_raise_body_late">From %1$s to %2$s. It can already apply to rewards of epoch %3$d. Open the app to check your options.</string>
 
     <!-- Flags -->
     <string name="flag_not_delegated">Not delegated to any validator, so it earns nothing.</string>
@@ -150,19 +168,27 @@
     <string name="flag_unknown_validator">The validator is not in the current validator list (closed or unknown), so this stake is probably not earning.</string>
     <string name="flag_delinquent">The validator is offline (delinquent) and is not earning rewards right now.</string>
     <string name="flag_low_credits">The validator voted worse than most last epoch (%1$d%% of the typical result), so your rewards are lower.</string>
-    <string name="flag_commission_raised">Commission went up from %1$d%% to %2$d%% since your last reward.</string>
-    <string name="flag_high_commission">High commission: the validator keeps %1$d%% of your rewards.</string>
+    <string name="flag_high_commission">High commission: the validator keeps %1$s of your rewards.</string>
+    <string name="flag_high_commission_shown">High commission: the validator shows %1$s. What it charged could not be checked.</string>
+    <string name="flag_increase">Commission goes up from %1$s to %2$s, for rewards from epoch %3$d on. Unstaking before the end of epoch %4$d avoids it.</string>
+    <string name="flag_increase_unsure">Commission goes up from %1$s to %2$s. It can apply to rewards from epoch %3$d on.</string>
+    <string name="flag_increase_now">Commission went up from %1$s to %2$s and already applies to rewards of epoch %3$d. Unstaking now stops it from the next epoch.</string>
+    <string name="flag_pattern">In %1$d epochs the commission that applied (up to %2$s) was above the one shown later in the same epoch (down to %3$s).</string>
+    <string name="flag_unverified">The commission really charged could not be checked. The score uses the one shown.</string>
     <string name="flag_no_reward">No reward was paid to this account for the last epoch.</string>
     <string name="flag_superminority">One of the largest validators. Moving to a smaller one helps keep Solana decentralized.</string>
-    <string name="flag_rug_systematic">Commission rug: this validator raised its commission right before an epoch boundary and lowered it right after, %1$d times in recent history. It takes your rewards.</string>
-    <string name="flag_rug_active">Commission rug in progress: the validator raised its commission this epoch. Expect it to take your rewards at the boundary.</string>
-    <string name="flag_rug_warning">Possible commission rug: once, the validator raised its commission right before an epoch boundary and lowered it right after.</string>
 
     <!-- Validator detail -->
     <string name="validator_title">Validator</string>
     <string name="validator_vote_account">Vote account</string>
     <string name="validator_withdrawer">Withdraw authority</string>
-    <string name="validator_commission">Current commission</string>
+    <string name="validator_commission">Commission shown now</string>
+    <string name="validator_charged">Commission charged (from payouts)</string>
+    <string name="validator_charged_row">Epoch %1$d: %2$s</string>
+    <string name="validator_charged_unavailable">Not available. %1$s</string>
+    <string name="validator_next">Fixed for the next rewards</string>
+    <string name="validator_next_row">Epoch %1$d: %2$s</string>
+    <string name="validator_checking">Checking…</string>
     <string name="validator_total_stake">Validator total stake</string>
     <string name="validator_your_stake">Your stake</string>
     <string name="validator_status">Status</string>
@@ -170,37 +196,58 @@
     <string name="validator_voting">Voting</string>
     <string name="validator_unlisted">Not listed</string>
     <string name="validator_unknown">Unknown</string>
-    <string name="validator_percent">%1$d%%</string>
-    <string name="validator_rug_title">Commission rug check</string>
-    <string name="validator_history_title">Commission history</string>
+    <string name="validator_rug_title">Commission check</string>
+    <string name="validator_history_title">Commission changes</string>
     <string name="validator_history_note">From the last %1$d transactions of the withdraw authority. Oldest first.</string>
     <string name="validator_history_empty">No commission changes found.</string>
     <string name="validator_history_row">Epoch %1$d · slot %2$s of 432,000</string>
-    <string name="validator_history_change">%1$s → %2$d%%</string>
-    <string name="validator_history_raise">Raised right before the epoch boundary</string>
-    <string name="validator_history_lower">Lowered right after the epoch boundary</string>
-    <string name="validator_history_error">History could not be read: %1$s</string>
+    <string name="validator_history_change">%1$s → %2$s</string>
+    <string name="validator_history_applies">Applies to rewards from epoch %1$d on, if still set at the end of the epoch</string>
+    <string name="validator_history_error">History: %1$s</string>
     <string name="validator_open_solscan">Open vote account on Solscan</string>
     <string name="validator_open_tx">View transaction</string>
     <string name="validator_not_found">This validator is not in the report.</string>
     <string name="unknown_percent">?</string>
 
-    <string name="rug_unknown">The commission history could not be read, so the rug check was skipped.</string>
-    <string name="rug_none">No commission rug pattern found in the recent history.</string>
-    <string name="rug_warning">Once, the validator raised its commission to %1$d%% right before an epoch boundary and lowered it soon after. That can be a one-off, but watch it.</string>
-    <string name="rug_systematic">This validator repeatedly raises its commission to %1$d%% right before the epoch boundary, when rewards are paid, and lowers it right after so it looks cheap. Seen %2$d times. Consider moving your stake.</string>
-    <string name="rug_active">The validator has raised its commission to %1$d%% in the current epoch. If it is not lowered before the boundary, it takes your rewards. Previous rug cycles: %2$d.</string>
+    <!-- Evidence: numbers with source and confidence, never intent -->
+    <string name="evidence_none">Shown and charged commission match. No commission changes found in the transactions read.</string>
+    <string name="evidence_changed_title">Commission changed</string>
+    <string name="evidence_changed">From %1$s to %2$s in epoch %3$d.</string>
+    <string name="evidence_scheduled_title">Scheduled commission increase</string>
+    <string name="evidence_scheduled">From %1$s to %2$s, for rewards from epoch %3$d on.</string>
+    <string name="evidence_scheduled_unsure">From %1$s to %2$s. The epoch of the change is not known; it can apply to rewards from epoch %3$d on.</string>
+    <string name="evidence_effective_title">Effective commission increase</string>
+    <string name="evidence_effective">Rewards of epoch %3$d were charged at %2$s, up from %1$s the epoch before.</string>
+    <string name="evidence_pattern_title">Repeated suspicious commission pattern</string>
+    <string name="evidence_pattern">In %4$d epochs, last in epoch %3$d, the commission at the start (up to %2$s) was above the one shown later in the epoch (down to %1$s). The one at the start counts.</string>
+    <string name="evidence_reduction_title">Confirmed reward reduction</string>
+    <string name="evidence_reduction">Rewards of epoch %3$d were charged at %2$s, although the validator showed %1$s for part of the time.</string>
+    <string name="evidence_gap_title">Insufficient historical data</string>
+    <string name="evidence_gap_payout">The payout records could not be read, so the charged commission is unknown.</string>
+    <string name="evidence_gap_collector">This validator sends its commission to another account, so the charged rate cannot be computed from its payouts.</string>
+    <string name="evidence_gap_rewards">The validator earned too little in the last epochs to compute the charged rate.</string>
+    <string name="evidence_source">Source: %1$s · %2$s</string>
+    <string name="source_vote_account">vote account</string>
+    <string name="source_transactions">commission transactions</string>
+    <string name="source_payouts">payout records</string>
+    <string name="source_both">payout records and commission transactions</string>
+    <string name="confidence_high">read from the chain</string>
+    <string name="confidence_medium">derived, not yet in a payout</string>
+    <string name="evidence_disclaimer">This shows what was set and what was paid, not why.</string>
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
     <string name="settings_rpc_label">Solana RPC URL</string>
     <string name="settings_rpc_note">The free public endpoint is slow and rate-limited; a check can take up to a minute. A private RPC (Helius, Triton, QuickNode, …) makes it much faster. The URL stays on this phone.</string>
     <string name="settings_rpc_invalid">Enter an https:// URL.</string>
+    <string name="settings_rpc_checking">Checking the endpoint…</string>
+    <string name="settings_rpc_unreachable">No valid answer from this endpoint. Not saved.</string>
+    <string name="settings_rpc_not_mainnet">This endpoint is not Solana mainnet. Not saved.</string>
     <string name="settings_save">Save</string>
     <string name="settings_saved">Saved</string>
     <string name="settings_reset">Use public RPC</string>
     <string name="settings_about_title">About</string>
-    <string name="settings_about_body">Stake Health checks staked SOL for offline validators, weak voting, commission raises and commission rugs. Signs only when you ask (verify wallet, unstake). Version %1$s.</string>
+    <string name="settings_about_body">Stake Health checks staked SOL for offline validators, weak voting and the commission really charged. Signs only when you ask (verify wallet, unstake). Version %1$s.</string>
     <string name="settings_credits">Prices: CoinGecko API. Pool liquidity: GeckoTerminal by CoinGecko. Chain data: Solana JSON-RPC.</string>
 
     <!-- Errors -->

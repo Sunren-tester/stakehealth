@@ -109,7 +109,33 @@ class StakeActionsTest {
         assertFalse(chain.rpcMethods.contains("simulateTransaction"))
     }
 
+    @Test fun expiredBlockhashEndsTheWaitEarly() = runBlocking {
+        chain.rpc["getBlockHeight"] = { rpcResult(501) }
+        chain.rpc["getSignatureStatuses"] = { rpcResult(JSONObject().put("value", JSONArray().put(JSONObject.NULL))) }
+        val a = StakeActions(chain.solanaRpc())
+        assertEquals(Confirmation.Expired, a.awaitConfirmation("sig", 500, timeoutMs = 5_000, intervalMs = 1))
+        // Status unreadable: not known to be expired.
+        chain.rpc["getSignatureStatuses"] = { rpcError(-32005, "Node is behind") }
+        assertEquals(Confirmation.TimedOut, a.awaitConfirmation("sig", 500, timeoutMs = 50, intervalMs = 5))
+    }
+
+    @Test fun freshBlockhashChangesNothingElse() = runBlocking {
+        install(stakeData(wallet))
+        val a = StakeActions(chain.solanaRpc())
+        val p = a.prepareDeactivate(wallet, stake)
+        val newer = "11111111111111111111111111111111"
+        chain.rpc["getLatestBlockhash"] = { rpcResult(JSONObject().put("value", JSONObject().put("blockhash", newer).put("lastValidBlockHeight", 456))) }
+        val f = a.withFreshBlockhash(p)
+        assertEquals(456L, f.lastValidBlockHeight)
+        assertArrayEquals(DeactivateTx.message(wallet, stake, newer), f.message)
+        assertArrayEquals(DeactivateTx.unsignedTransaction(f.message), f.transaction)
+        val differing = p.message.indices.filter { p.message[it] != f.message[it] }
+        assertTrue(differing.isNotEmpty() && differing.last() - differing.first() < 32) // only the blockhash field
+        assertEquals(p.copy(blockhash = newer, lastValidBlockHeight = 456, message = f.message, transaction = f.transaction), f)
+    }
+
     @Test fun confirmationPolling() = runBlocking {
+        chain.rpc["getBlockHeight"] = { rpcResult(499) }
         var n = 0
         chain.rpc["getSignatureStatuses"] = {
             n++
@@ -117,24 +143,15 @@ class StakeActionsTest {
             rpcResult(JSONObject().put("context", JSONObject().put("slot", 1)).put("value", JSONArray().put(v)))
         }
         val a = StakeActions(chain.solanaRpc())
-        assertEquals(Confirmation.Confirmed, a.awaitConfirmation("sig", timeoutMs = 5_000, intervalMs = 1))
+        assertEquals(Confirmation.Confirmed, a.awaitConfirmation("sig", 500, timeoutMs = 5_000, intervalMs = 1))
         assertEquals(3, n)
 
         chain.rpc["getSignatureStatuses"] = {
             rpcResult(JSONObject().put("value", JSONArray().put(JSONObject().put("err", JSONObject().put("InstructionError", JSONArray().put(0).put("Custom"))).put("confirmationStatus", "processed"))))
         }
-        assertTrue(a.awaitConfirmation("sig", timeoutMs = 5_000, intervalMs = 1) is Confirmation.Failed)
+        assertTrue(a.awaitConfirmation("sig", 500, timeoutMs = 5_000, intervalMs = 1) is Confirmation.Failed)
 
         chain.rpc["getSignatureStatuses"] = { rpcResult(JSONObject().put("value", JSONArray().put(JSONObject.NULL))) }
-        assertEquals(Confirmation.TimedOut, a.awaitConfirmation("sig", timeoutMs = 50, intervalMs = 5))
-    }
-
-    @Test fun inflationAndSupplyParse() = runBlocking {
-        chain.rpc["getInflationRate"] = { rpcResult(JSONObject().put("total", 0.0418).put("validator", 0.0418).put("foundation", 0).put("epoch", 1108)) }
-        chain.rpc["getSupply"] = { rpcResult(JSONObject().put("value", JSONObject().put("total", 622_000_000_000_000_000L))) }
-        val rpc = chain.solanaRpc()
-        assertEquals(java.math.BigDecimal("0.0418"), rpc.getInflationValidatorRate())
-        assertEquals(java.math.BigDecimal("622000000000000000"), rpc.getTotalSupply())
-        assertTrue(chain.rpcBodies.last().getJSONArray("params").getJSONObject(0).getBoolean("excludeNonCirculatingAccountsList"))
+        assertEquals(Confirmation.TimedOut, a.awaitConfirmation("sig", 500, timeoutMs = 50, intervalMs = 5))
     }
 }

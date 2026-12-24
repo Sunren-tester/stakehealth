@@ -1,86 +1,119 @@
 package app.stakehealth.seeker.data
 
-import app.stakehealth.seeker.core.RUG_SCORE_CAP
-import app.stakehealth.seeker.core.RugVerdict
 import app.stakehealth.seeker.core.sol
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
- * Mainnet smoke run against the public RPC and CoinGecko. Skipped unless STAKEHEALTH_LIVE=1:
- *   STAKEHEALTH_LIVE=1 ./gradlew :stakehealth:testDebugUnitTest --tests '*Live*' -i
- * Optional STAKEHEALTH_RPC overrides the endpoint (only its host is printed).
+ * Mainnet runs against real endpoints. Skipped unless STAKEHEALTH_LIVE=1:
+ *   STAKEHEALTH_LIVE=1 ./gradlew :app:testDebugUnitTest --tests '*Live*'
+ * Optional: STAKEHEALTH_RPC (only its host is printed), STAKEHEALTH_RUNS (default 1), STAKEHEALTH_WALLET.
+ * STAKEHEALTH_SKIP_HISTORY=1 stops each run once the payouts are on screen, to time the first stages many times.
  */
 class LiveSmokeTest {
-    @Test fun reportForAWalletStakedWithTheRugger() = runBlocking {
-        assumeTrue("set STAKEHEALTH_LIVE=1 to run", System.getenv("STAKEHEALTH_LIVE") == "1")
-        val client = recommendedClient()
-        val rpc = SolanaRpc(System.getenv("STAKEHEALTH_RPC") ?: DEFAULT_RPC_URL, client)
-        val gecko = CoinGecko(client)
-        val wallet = "DFqMwGUvGdeAhDdXFntvWKAk7eaupDrKdXimNUeCNryG"
+    private val rpcUrl = System.getenv("STAKEHEALTH_RPC") ?: DEFAULT_RPC_URL
+    private val runs = System.getenv("STAKEHEALTH_RUNS")?.toIntOrNull() ?: 1
+    private val wallet = System.getenv("STAKEHEALTH_WALLET") ?: "DFqMwGUvGdeAhDdXFntvWKAk7eaupDrKdXimNUeCNryG"
+    private val vote = "5AC692spnjbegP7ttCXJEzUe8S81sLYsqJd8Ae6Zv1xU"
 
-        val t0 = System.nanoTime()
-        val r = Repository(rpc, gecko).report(wallet)
-        val secs = (System.nanoTime() - t0) / 1e9
+    private fun live() = assumeTrue("set STAKEHEALTH_LIVE=1 to run", System.getenv("STAKEHEALTH_LIVE") == "1")
 
-        println("=== Stake Health live smoke (${rpc.endpointLabel}) ===")
-        println("wallet $wallet")
-        println("slotTimeMs ${r.slotTimeMs}")
-        println("epoch ${r.epoch} slot ${r.absoluteSlot} (${r.slotIndex}/${r.slotsInEpoch}) rewardsKnown=${r.rewardsKnown} SOL/USD=${r.solUsd}")
-        println("cluster: ${r.cluster}")
-        r.stakeAccounts.forEach { s ->
-            println(
-                "stake ${s.account.pubkey} -> ${s.account.voter} ${sol(s.lamports)} SOL score=${s.health.score} " +
-                    "flags=${s.health.flags} commission=${s.commission}% lastReward=${s.account.lastReward} " +
-                    "rug=${s.rug?.verdict} cycles=${s.rug?.cycleCount} lost=${s.lost} staker=${s.account.staker}",
-            )
-        }
-        r.validators.forEach { v ->
-            println("validator ${v.vote}: withdrawer=${v.voteAccount?.authorizedWithdrawer} changes=${v.commissionHistory.map { "${it.slot}:${it.newPercent}%" }} rug=${v.rug?.verdict} error=${v.error}")
-        }
-        r.lsts.forEach { println("lst ${it.symbol} ${it.amount} @${it.priceInSol} SOL value=$${it.valueUsd} pool=${it.topPoolName} reserve=$${it.topPoolReserveUsd} impact≈${it.estimatedPriceImpact} risk=${it.exitRisk}") }
-        r.rewardModel?.let { m ->
-            println("reward model: validatorRate=${m.validatorRate} stakedFraction=${m.stakedFraction.round(java.math.MathContext(6))} epochYears=${m.epochYears.round(java.math.MathContext(6))} perEpochYield=${m.perEpochYield.round(java.math.MathContext(6))}")
-        } ?: println("reward model: unavailable")
-        r.warnings.forEach { println("warning: $it") }
-        println(
-            "timing %.1f s; RPC requests %d (429s %d); gecko requests %d (429s %d)".format(
-                secs, rpc.requestCount, rpc.rateLimitedCount, gecko.requestCount, gecko.rateLimitedCount,
-            ),
-        )
+    private fun percentile(ms: List<Long>, p: Int): Long = ms.sorted()[((ms.size * p + 99) / 100 - 1).coerceIn(0, ms.size - 1)]
 
-        val rugged = r.stakeAccounts.filter { it.account.voter == "5AC692spnjbegP7ttCXJEzUe8S81sLYsqJd8Ae6Zv1xU" }
-        assertTrue("no stake account delegated to 5AC692sp…", rugged.isNotEmpty())
-        assertTrue(
-            "verdicts ${rugged.map { it.rug?.verdict }}",
-            rugged.any { it.rug?.verdict == RugVerdict.SYSTEMATIC || it.rug?.verdict == RugVerdict.ACTIVE },
-        )
-        // applyRug: every earning account at a SYSTEMATIC/ACTIVE rugger is capped at RUG_SCORE_CAP.
-        rugged.filter { it.rug?.verdict == RugVerdict.SYSTEMATIC || it.rug?.verdict == RugVerdict.ACTIVE }.forEach {
-            val score = it.health.score
-            assertTrue("score $score for ${it.account.pubkey}", score == null || score <= RUG_SCORE_CAP)
+    /** Times each stage of [runs] cold checks and of the saved report, and prints p50 / p95. */
+    private suspend fun measure(address: String): CheckResult {
+        val times = linkedMapOf<String, MutableList<Long>>()
+        var last: CheckResult? = null
+        repeat(runs) {
+            val dir = java.nio.file.Files.createTempDirectory("stakehealth-live").toFile()
+            val client = recommendedClient()
+            val rpc = SolanaRpc(rpcUrl, client)
+            val repo = Repository(rpc, CoinGecko(client), FileResponseCache(dir))
+            val t0 = System.nanoTime()
+            fun mark(name: String, since: Long = t0) = synchronized(times) { times.getOrPut(name) { mutableListOf() } += (System.nanoTime() - since) / 1_000_000 }
+            val seen = mutableSetOf<ReportStage>()
+            val r = repo.check(address, onPartial = { part ->
+                val stage = when (part) { is CheckResult.Wallet -> part.report.stage; is CheckResult.Vote -> part.validator.stage }
+                if (synchronized(seen) { seen.add(stage) } && stage != ReportStage.FULL) mark(stage.name)
+            })
+            mark("FULL")
+            val t1 = System.nanoTime()
+            assertTrue(repo.saved(address) != null)
+            mark("SAVED", t1)
+            println("run ${it + 1}: ${times.mapValues { (_, v) -> v.last() }} ms, RPC requests ${rpc.requestCount}, 429s ${rpc.rateLimitedCount}")
+            dir.deleteRecursively()
+            last = r
         }
-        println("rug cap: ${rugged.map { it.health.score }} (cap $RUG_SCORE_CAP)")
+        println("=== ${rpcHost()} runs=$runs p50/p95 ms: " + times.map { (k, v) -> "$k ${percentile(v, 50)}/${percentile(v, 95)}" }.joinToString(", "))
+        return last!!
     }
 
-    @Test fun voteAccountCheckOpensTheValidatorReport() = runBlocking {
-        assumeTrue("set STAKEHEALTH_LIVE=1 to run", System.getenv("STAKEHEALTH_LIVE") == "1")
-        val client = recommendedClient()
-        val rpc = SolanaRpc(System.getenv("STAKEHEALTH_RPC") ?: DEFAULT_RPC_URL, client)
-        val vote = "5AC692spnjbegP7ttCXJEzUe8S81sLYsqJd8Ae6Zv1xU"
-        val t0 = System.nanoTime()
-        val r = Repository(rpc, CoinGecko(client)).check(vote)
-        val secs = (System.nanoTime() - t0) / 1e9
-        assertTrue(r.toString(), r is CheckResult.Vote)
-        val v = (r as CheckResult.Vote).validator
-        println(
-            "vote check %s: epoch %d slotTime %s ms rug=%s cycles=%d changes=%d in %.1f s".format(
-                vote, v.epoch, v.slotTimeMs, v.validator.rug?.verdict, v.validator.rug?.cycleCount ?: 0, v.validator.commissionHistory.size, secs,
-            ),
-        )
-        assertTrue("verdict ${v.validator.rug?.verdict}", v.validator.rug?.verdict == RugVerdict.SYSTEMATIC || v.validator.rug?.verdict == RugVerdict.ACTIVE)
+    private fun rpcHost() = redactUrl(rpcUrl)
+
+    /** p50 / p95 until BASIC and PAYOUTS; the history is cancelled, as when the user leaves the screen. */
+    @Test fun firstStages() = runBlocking {
+        live()
+        assumeTrue(System.getenv("STAKEHEALTH_SKIP_HISTORY") == "1")
+        for ((name, address) in listOf("vote" to vote, "wallet" to wallet)) {
+            val basic = mutableListOf<Long>()
+            val payouts = mutableListOf<Long>()
+            var limited = 0
+            repeat(runs) {
+                // A person checks one address, not ten in a row: let the rate-limit window pass, outside the timing.
+                if (runs > 1) kotlinx.coroutines.delay(11_000)
+                val client = recommendedClient()
+                val rpc = SolanaRpc(rpcUrl, client)
+                val t0 = System.nanoTime()
+                val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+                    Repository(rpc, CoinGecko(client)).check(address, onPartial = { part ->
+                        val ms = (System.nanoTime() - t0) / 1_000_000
+                        val rewards = when (part) { is CheckResult.Wallet -> part.report.rewardsKnown && part.report.stage != ReportStage.BASIC; is CheckResult.Vote -> part.validator.validator.commission?.lastPayout != null }
+                        if (!rewards && basic.size == it) basic += ms
+                        if (rewards && reached.complete(Unit)) payouts += ms
+                    })
+                    reached.complete(Unit)
+                }
+                reached.await()
+                println("$name run ${it + 1}: ${basic.lastOrNull()} / ${payouts.lastOrNull()} ms, requests ${rpc.requestCount}, 429s ${rpc.rateLimitedCount}")
+                job.cancelAndJoin()
+                limited += rpc.rateLimitedCount
+            }
+            println("=== ${rpcHost()} $name runs=$runs 429s=$limited BASIC p50/p95 ${percentile(basic, 50)}/${percentile(basic, 95)} ms; PAYOUTS read ${payouts.size}, p50/p95 ${percentile(payouts, 50)}/${percentile(payouts, 95)} ms; all $payouts")
+        }
+    }
+
+    @Test fun walletReport() = runBlocking {
+        live()
+        val r = (measure(wallet) as CheckResult.Wallet).report
+        println("epoch ${r.epoch} slot index ${r.slotIndex} slot time ${r.slotTimeMs} ms rewardsKnown=${r.rewardsKnown} SOL/USD=${r.solUsd} cluster ${r.cluster}")
+        r.stakeAccounts.forEach { s ->
+            println("stake ${s.account.pubkey} -> ${s.account.voter} ${sol(s.lamports)} SOL score=${s.health.score} flags=${s.health.flags} shown=${s.displayedBps} rewards=${s.rewards}")
+        }
+        r.validators.forEach { v -> print(v) }
+        r.warnings.forEach { println("warning: $it") }
+        assertTrue(r.stakeAccounts.isNotEmpty())
+        assertTrue(r.stage == ReportStage.FULL)
+    }
+
+    @Test fun togglingValidatorIsFound() = runBlocking {
+        live()
+        val v = (measure(vote) as CheckResult.Vote).validator
+        print(v.validator)
+        v.warnings.forEach { println("warning: $it") }
+        val c = v.validator.commission!!
+        assertTrue("charged ${c.lastChargedBps}", c.lastChargedBps == 10_000)
+        assertTrue("pattern ${c.pattern}", c.pattern?.confirmedByPayout == true)
+    }
+
+    private fun print(v: ValidatorEntry) {
+        val c = v.commission
+        println("validator ${v.vote}: shown ${c?.displayedBps} charged ${c?.payouts?.map { "${it.epoch}:${it.chargedBps}" }} next ${c?.currentEpochBps}/${c?.nextEpochBps} changes ${v.history?.changes?.size} error=${v.error}")
+        c?.evidence?.forEach { println("  $it") }
     }
 
     /**
@@ -88,9 +121,8 @@ class LiveSmokeTest {
      * authority) and simulates it with sigVerify=false. Nothing is signed or sent.
      */
     @Test fun deactivateTransactionSimulates() = runBlocking {
-        assumeTrue("set STAKEHEALTH_LIVE=1 to run", System.getenv("STAKEHEALTH_LIVE") == "1")
-        val rpc = SolanaRpc(System.getenv("STAKEHEALTH_RPC") ?: DEFAULT_RPC_URL, recommendedClient())
-        val wallet = "DFqMwGUvGdeAhDdXFntvWKAk7eaupDrKdXimNUeCNryG"
+        live()
+        val rpc = SolanaRpc(rpcUrl, recommendedClient())
         val stakes = rpc.getStakeAccounts(wallet)
         val candidate = stakes.firstOrNull { app.stakehealth.seeker.core.UnstakeGate.canDeactivate(it.account, wallet) }
         println("stake accounts ${stakes.size}; deactivatable by $wallet: ${stakes.count { app.stakehealth.seeker.core.UnstakeGate.canDeactivate(it.account, wallet) }}")

@@ -133,6 +133,7 @@ fun UnstakeScreen(state: UnstakeState, onConfirm: () -> Unit, onClose: () -> Uni
                     val (text, color) = when (val o = state.outcome) {
                         Confirmation.Confirmed -> stringResource(R.string.unstake_confirmed) to Palette.Good
                         is Confirmation.Failed -> stringResource(R.string.unstake_tx_failed, o.err) to Palette.Bad
+                        Confirmation.Expired -> stringResource(R.string.unstake_expired) to Palette.Fair
                         Confirmation.TimedOut -> stringResource(R.string.unstake_timeout) to Palette.Fair
                     }
                     Text(text, color = color, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -145,7 +146,8 @@ fun UnstakeScreen(state: UnstakeState, onConfirm: () -> Unit, onClose: () -> Uni
                 }
             }
             is UnstakeState.Failed -> {
-                item { Text(stringResource(R.string.unstake_error, state.reason), color = Palette.Bad, style = MaterialTheme.typography.bodyLarge) }
+                val text = if (state.expired) R.string.unstake_failed_expired else R.string.unstake_error
+                item { Text(stringResource(text, state.reason), color = Palette.Bad, style = MaterialTheme.typography.bodyLarge) }
                 item {
                     OutlinedButton(onClick = onClose, modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget)) {
                         Text(stringResource(R.string.action_back))

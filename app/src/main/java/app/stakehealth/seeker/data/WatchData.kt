@@ -1,11 +1,13 @@
 package app.stakehealth.seeker.data
 
 import app.stakehealth.seeker.core.Alert
-import app.stakehealth.seeker.core.CommissionChange
+import app.stakehealth.seeker.core.CommissionAnalyzer
+import app.stakehealth.seeker.core.CommissionPattern
 import app.stakehealth.seeker.core.EpochClock
+import app.stakehealth.seeker.core.EpochPayout
+import app.stakehealth.seeker.core.FIRST_LAMPORT_CREDITS_EPOCH
+import app.stakehealth.seeker.core.applyCommission
 import app.stakehealth.seeker.core.Observation
-import app.stakehealth.seeker.core.RugReport
-import app.stakehealth.seeker.core.RugVerdict
 import app.stakehealth.seeker.core.StreakLogic
 import app.stakehealth.seeker.core.U64_MAX
 import app.stakehealth.seeker.core.ValidatorWatch
@@ -13,19 +15,13 @@ import app.stakehealth.seeker.core.WatchEntry
 import app.stakehealth.seeker.core.WatchKind
 import app.stakehealth.seeker.core.WatchLogic
 import app.stakehealth.seeker.core.WatchState
-import app.stakehealth.seeker.core.applyRug
 import app.stakehealth.seeker.core.assess
 import app.stakehealth.seeker.core.medianPerf
-import app.stakehealth.seeker.core.parseCommissionChanges
 import app.stakehealth.seeker.core.parseVoteAccount
 import app.stakehealth.seeker.core.superminority
 import app.stakehealth.seeker.core.Streak
-import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
-
-/** Signatures of a validator's withdraw authority read per background check. */
-const val WATCH_SIGNATURE_LIMIT = 5
 
 /** Persistent watch list. [update] is atomic within the process (app and worker share it). */
 interface WatchStore {
@@ -42,40 +38,38 @@ class MemoryWatchStore(initial: WatchState = WatchState()) : WatchStore {
 
 /** Builds watch-list state from full reports (pure). */
 object WatchSeed {
-    fun validator(v: ValidatorEntry, absoluteSlot: Long): ValidatorWatch = ValidatorWatch(
+    /** [old]: its pattern is kept when this time the transactions could not be read. */
+    fun validator(v: ValidatorEntry, epoch: Long, old: ValidatorWatch? = null): ValidatorWatch = ValidatorWatch(
         vote = v.vote,
-        commission = v.info?.commission,
+        displayedBps = v.commission?.displayedBps ?: v.info?.commissionBps,
         delinquent = v.info?.delinquent,
-        withdrawer = v.voteAccount?.authorizedWithdrawer,
-        lastSignature = v.commissionHistory.lastOrNull()?.signature,
-        // Everything up to the report's slot has been read already.
-        lastSeenSlot = absoluteSlot,
-        changes = v.commissionHistory.sortedBy { it.slot }.takeLast(app.stakehealth.seeker.core.WATCH_HISTORY_CAP),
-        initialPercent = null,
-        verdict = v.rug?.verdict,
+        lastEpoch = epoch,
+        payout = v.commission?.lastPayout,
+        pattern = v.commission?.pattern ?: old?.pattern?.takeIf { v.history == null || v.error != null },
     )
 
-    fun validators(r: Report): Map<String, ValidatorWatch> = r.validators.associate { it.vote to validator(it, r.absoluteSlot) }
+    fun validators(r: Report, old: Map<String, ValidatorWatch> = emptyMap()): Map<String, ValidatorWatch> =
+        r.validators.associate { it.vote to validator(it, r.epoch, old[it.vote]) }
 
     /** Healthy-streak verdict for a full wallet report. */
     fun healthy(r: Report): Boolean = StreakLogic.isHealthy(r.stakeAccounts.map { it.health.score })
 
     /** [entry] refreshed from a fresh wallet [r]: validator baselines re-seeded, streak updated. */
     fun refresh(entry: WatchEntry, r: Report): WatchEntry = entry.copy(
-        validators = validators(r),
+        validators = validators(r, entry.validators),
         streak = StreakLogic.update(entry.streak, r.epoch, healthy(r)),
     )
 
     fun newWallet(r: Report): WatchEntry = refresh(WatchEntry(r.wallet, WatchKind.WALLET), r)
 
-    fun newValidator(v: ValidatorEntry, absoluteSlot: Long): WatchEntry =
-        WatchEntry(v.vote, WatchKind.VALIDATOR, mapOf(v.vote to validator(v, absoluteSlot)))
+    fun newValidator(v: ValidatorEntry, epoch: Long): WatchEntry =
+        WatchEntry(v.vote, WatchKind.VALIDATOR, mapOf(v.vote to validator(v, epoch)))
 }
 
 /** JSON (de)serialization of [WatchState] for SharedPreferences (org.json, no reflection). */
 object WatchCodec {
     fun encode(s: WatchState): String = JSONObject()
-        .put("v", 1)
+        .put("v", 2)
         .put("seen", JSONArray(s.seenAlerts))
         .put("entries", JSONArray().also { arr -> s.entries.forEach { arr.put(entry(it)) } })
         .toString()
@@ -112,47 +106,43 @@ object WatchCodec {
 
     private fun validator(v: ValidatorWatch) = JSONObject()
         .put("vote", v.vote)
-        .putOpt("commission", v.commission)
+        .putOpt("bps", v.displayedBps)
         .putOpt("delinquent", v.delinquent)
-        .putOpt("withdrawer", v.withdrawer)
-        .putOpt("lastSig", v.lastSignature)
-        .put("lastSlot", v.lastSeenSlot)
-        .putOpt("initial", v.initialPercent)
-        .putOpt("verdict", v.verdict?.name)
-        .put("changes", JSONArray().also { arr ->
-            v.changes.forEach { c ->
-                arr.put(JSONObject().put("slot", c.slot).putOpt("time", c.blockTime).put("pct", c.newPercent).putOpt("sig", c.signature))
-            }
-        })
+        .putOpt("epoch", v.lastEpoch)
+        .putOpt("payout", v.payout?.let { JSONObject().put("epoch", it.epoch).put("gross", it.grossLamports).put("commission", it.commissionLamports) })
+        .putOpt(
+            "pattern",
+            v.pattern?.let {
+                JSONObject().put("epochs", JSONArray(it.epochs)).put("high", it.highBps).put("low", it.lowBps).put("confirmed", it.confirmedByPayout)
+            },
+        )
 
     private fun validatorOf(o: JSONObject) = ValidatorWatch(
         vote = o.getString("vote"),
-        commission = o.optIntOrNull("commission"),
+        // Version 1 (app 0.2.x) stored whole percent and its own verdicts; only the percent is still meaningful.
+        displayedBps = o.optIntOrNull("bps") ?: o.optIntOrNull("commission")?.times(100),
         delinquent = if (o.has("delinquent") && !o.isNull("delinquent")) o.getBoolean("delinquent") else null,
-        withdrawer = o.optStringOrNull("withdrawer"),
-        lastSignature = o.optStringOrNull("lastSig"),
-        lastSeenSlot = o.optLong("lastSlot", 0),
-        changes = o.optJSONArray("changes").objects().map { c ->
-            CommissionChange(c.getLong("slot"), c.optLongOrNull("time"), c.getInt("pct"), c.optStringOrNull("sig"))
+        lastEpoch = o.optLongOrNull("epoch"),
+        payout = o.optJSONObject("payout")?.let { EpochPayout(it.getLong("epoch"), it.getLong("gross"), it.getLong("commission")) },
+        pattern = o.optJSONObject("pattern")?.let { p ->
+            val e = p.getJSONArray("epochs")
+            CommissionPattern((0 until e.length()).map { e.getLong(it) }, p.getInt("high"), p.getInt("low"), p.getBoolean("confirmed"))
         },
-        initialPercent = o.optIntOrNull("initial"),
-        verdict = o.optStringOrNull("verdict")?.let { runCatching { RugVerdict.valueOf(it) }.getOrNull() },
     )
 
     private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
     private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }
     private fun JSONObject.optLongOrNull(k: String): Long? = if (has(k) && !isNull(k)) getLong(k) else null
     private fun JSONObject.optIntOrNull(k: String): Int? = if (has(k) && !isNull(k)) getInt(k) else null
-    private fun JSONObject.optStringOrNull(k: String): String? = if (has(k) && !isNull(k)) getString(k) else null
 }
 
 /** Result of one background run: the new state (to merge with [WatchLogic.applyRun]) and the alerts to post. */
 data class WatchRun(val state: WatchState, val alerts: List<Alert>)
 
 /**
- * Background check of the watch list using only cheap RPC calls: epoch info, vote accounts, the
- * wallets' stake accounts, and per validator the withdrawer's last [WATCH_SIGNATURE_LIMIT] signatures
- * (transactions fetched only for signatures not seen before). All decisions are in [WatchLogic].
+ * Background check of the watch list with few RPC calls: epoch info, vote accounts, the wallets' stake accounts, and
+ * once per epoch the validators' payouts. Commission transactions are read only by the full report. All decisions are
+ * in [WatchLogic].
  */
 class WatchChecker(private val rpc: SolanaRpc) {
 
@@ -161,9 +151,7 @@ class WatchChecker(private val rpc: SolanaRpc) {
         val ei = rpc.getEpochInfo()
         val slotMs = try {
             averageSlotMillis(rpc.getRecentPerformanceSamples(5))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
+        } catch (e: RpcError) {
             null
         }
         val clock = EpochClock(ei.epoch, ei.slotIndex, ei.slotsInEpoch, ei.absoluteSlot, slotMs)
@@ -174,8 +162,8 @@ class WatchChecker(private val rpc: SolanaRpc) {
         val supermin = superminority(validators)
         val median = medianPerf(validators)
 
-        val alerts = mutableListOf<Alert>()
-        val entries = state.entries.map { entry ->
+        // An entry whose stakes cannot be read keeps its state and is tried again next run.
+        val read = state.entries.mapNotNull { entry ->
             try {
                 val stakes = if (entry.kind == WatchKind.WALLET) rpc.getStakeAccounts(entry.address) else emptyList()
                 val votes = when (entry.kind) {
@@ -184,57 +172,55 @@ class WatchChecker(private val rpc: SolanaRpc) {
                         .filter { it.voter != null && (it.deactivationEpoch == U64_MAX || it.deactivationEpoch >= ei.epoch.toULong()) }
                         .mapNotNull { it.voter }.distinct()
                 }
-                val observations = votes.map { observe(it, entry.validators[it], byVote[it]) }
-                val (next, a) = WatchLogic.step(entry, observations, clock)
-                alerts += a
-                if (entry.kind == WatchKind.WALLET) {
-                    // Rewards are not read in the background (slow); the reward rule is skipped.
-                    val scores = stakes.map { s ->
-                        val voter = s.account.voter
-                        val rug = voter?.let { next.validators[it]?.verdict }?.let { RugReport(emptyList(), it) }
-                        applyRug(assess(s.account, voter?.let { validatorByVote[it] }, median, supermin, ei.epoch.toULong(), rewardsKnown = false), rug).score
-                    }
-                    next.copy(streak = StreakLogic.update(entry.streak, ei.epoch, StreakLogic.isHealthy(scores)))
-                } else {
-                    next
-                }
-            } catch (e: CancellationException) {
-                throw e
+                entry.address to (stakes to votes)
             } catch (e: RpcError) {
-                entry // try again next run
+                null
             }
+        }.toMap()
+        val payouts = payouts(state, read.values.flatMap { it.second }.distinct(), byVote, ei.epoch - 1)
+
+        val alerts = mutableListOf<Alert>()
+        val entries = state.entries.map { entry ->
+            val (stakes, votes) = read[entry.address] ?: return@map entry
+            val observations = votes.map { v -> Observation(v, byVote[v]?.commissionBps, byVote[v]?.delinquent, payouts[v]) }
+            val (next, a) = WatchLogic.step(entry, observations, clock)
+            alerts += a
+            if (entry.kind != WatchKind.WALLET) return@map next
+            // The stakes' own rewards are not read in the background; that rule is skipped.
+            val scores = stakes.map { s ->
+                val voter = s.account.voter
+                val w = voter?.let { next.validators[it] }
+                val commission = w?.let {
+                    CommissionAnalyzer.assess(ei.epoch, it.displayedBps, listOfNotNull(it.payout), null, null, it.pattern)
+                }
+                applyCommission(
+                    assess(s.account, voter?.let { validatorByVote[it] }, median, supermin, ei.epoch.toULong(), rewardsKnown = false),
+                    commission,
+                ).score
+            }
+            next.copy(streak = StreakLogic.update(entry.streak, ei.epoch, StreakLogic.isHealthy(scores)))
         }
         val (fresh, seen) = WatchLogic.dedupe(alerts, state.seenAlerts)
         return WatchRun(WatchState(entries, seen), fresh)
     }
 
-    private suspend fun observe(vote: String, old: ValidatorWatch?, info: VoteAccountInfo?): Observation {
-        val base = Observation(
-            vote = vote, commission = info?.commission, delinquent = info?.delinquent, withdrawer = old?.withdrawer,
-            newChanges = emptyList(), historyRead = false, lastSignature = null, lastSeenSlot = 0,
-        )
+    /** Payouts of [epoch] for the validators that do not have them yet; empty when they cannot be read now. */
+    private suspend fun payouts(state: WatchState, votes: List<String>, byVote: Map<String, VoteAccountInfo>, epoch: Long): Map<String, EpochPayout> {
+        if (epoch < FIRST_LAMPORT_CREDITS_EPOCH) return emptyMap()
+        val known = state.entries.flatMap { it.validators.values }.filter { it.payout?.epoch == epoch }.map { it.vote }.toSet()
+        val missing = votes.filter { it !in known && byVote[it]?.grossLamports(epoch) != null }
+        if (missing.isEmpty()) return emptyMap()
         return try {
-            val withdrawer = old?.withdrawer ?: rpc.getAccountData(vote)?.let(::parseVoteAccount)?.authorizedWithdrawer
-                ?: return base
-            val sigs = rpc.getSignaturesForAddress(withdrawer, WATCH_SIGNATURE_LIMIT)
-            val newest = sigs.maxByOrNull { it.slot }
-            if (old == null) {
-                // First sighting: baseline only, no transactions fetched.
-                return base.copy(withdrawer = withdrawer, historyRead = true, lastSignature = newest?.signature, lastSeenSlot = newest?.slot ?: 0)
+            // A commission paid to another account looks like 0% here; only the vote account's collector tells.
+            val own = rpc.getAccountsData(missing).filter { (v, data) ->
+                parseVoteAccount(data)?.let { it.inflationRewardsCollector == null || it.inflationRewardsCollector == v } == true
+            }.keys.toList()
+            if (own.isEmpty()) return emptyMap()
+            own.zip(rpc.getInflationReward(own, epoch)).associate { (v, r) ->
+                v to EpochPayout(epoch, byVote.getValue(v).grossLamports(epoch)!!, r?.amount?.toLong() ?: 0L)
             }
-            val fresh = sigs.filter { !it.failed && it.slot > old.lastSeenSlot && it.signature != old.lastSignature }
-            val changes = fresh.flatMap { s -> rpc.getTransactionParsed(s.signature)?.let { parseCommissionChanges(it, vote) }.orEmpty() }
-            base.copy(
-                withdrawer = withdrawer,
-                newChanges = changes,
-                historyRead = true,
-                lastSignature = newest?.signature,
-                lastSeenSlot = newest?.slot ?: 0,
-            )
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: RpcError) {
-            base
+            emptyMap()
         }
     }
 }

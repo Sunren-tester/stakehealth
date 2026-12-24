@@ -19,6 +19,7 @@ import app.stakehealth.seeker.data.MemoryWatchStore
 import app.stakehealth.seeker.data.WatchSeed
 import app.stakehealth.seeker.data.WatchStore
 import app.stakehealth.seeker.data.DEFAULT_RPC_URL
+import app.stakehealth.seeker.data.MAINNET_GENESIS_HASH
 import app.stakehealth.seeker.data.Report
 import app.stakehealth.seeker.data.ReportSource
 import app.stakehealth.seeker.data.Step
@@ -88,9 +89,11 @@ sealed interface ReportState {
     data class Loading(val wallet: String, val progress: Progress = Progress()) : ReportState
     data class Ready(
         val report: Report,
-        /** Non-null while a refresh runs (the old report stays on screen). */
+        /** Non-null while a check runs: the last report stays on screen, or an unfinished one fills up. */
         val refreshing: Progress? = null,
         val refreshError: Failure? = null,
+        /** When the report was completed; null while the first check is still running. */
+        val updatedAtMs: Long? = null,
     ) : ReportState
     data class Failed(val wallet: String, val failure: Failure) : ReportState
 
@@ -99,6 +102,7 @@ sealed interface ReportState {
         val validator: ValidatorReport,
         val refreshing: Progress? = null,
         val refreshError: Failure? = null,
+        val updatedAtMs: Long? = null,
     ) : ReportState
 }
 
@@ -109,7 +113,8 @@ data class UiState(
     val recent: List<String> = emptyList(),
     val rpcUrl: String = DEFAULT_RPC_URL,
     val rpcInput: String = DEFAULT_RPC_URL,
-    val rpcInvalid: Boolean = false,
+    val rpcProblem: RpcProblem? = null,
+    val rpcChecking: Boolean = false,
     val rpcSaved: Boolean = false,
     val report: ReportState = ReportState.Idle,
     val watch: WatchState = WatchState(),
@@ -126,13 +131,19 @@ data class UiState(
 
 enum class WalletError { NO_WALLET, FAILED }
 
+/** Why an RPC URL was not saved. */
+enum class RpcProblem { INVALID_URL, UNREACHABLE, NOT_MAINNET }
+
 /** The wallet app, reached over Mobile Wallet Adapter. Only these two signing requests exist in the app. */
 interface WalletSigner {
     /** `signMessagesDetached` of [message] by [wallet]; returns the 64-byte signature. */
     suspend fun signMessage(wallet: String, message: ByteArray): ByteArray
 
-    /** `signAndSendTransactions` of one [transaction] by [wallet]; returns the Base58 transaction signature. */
-    suspend fun signAndSend(wallet: String, transaction: ByteArray): String
+    /**
+     * `signAndSendTransactions` of one transaction by [wallet]; returns the Base58 transaction signature.
+     * [transaction] is called once, when the wallet is open and authorized, so its blockhash is as new as possible.
+     */
+    suspend fun signAndSend(wallet: String, transaction: suspend () -> ByteArray): String
 }
 
 /** "Verify wallet" (sign-message) flow. */
@@ -156,7 +167,9 @@ sealed interface UnstakeState {
     data class Signing(val plan: DeactivatePlan) : UnstakeState
     data class Confirming(val plan: DeactivatePlan, val signature: String) : UnstakeState
     data class Done(val plan: DeactivatePlan, val signature: String, val outcome: Confirmation) : UnstakeState
-    data class Failed(val stakeAccount: String, val reason: String) : UnstakeState
+
+    /** [expired]: the wallet reported that the transaction was too old; nothing was executed. */
+    data class Failed(val stakeAccount: String, val reason: String, val expired: Boolean = false) : UnstakeState
 }
 
 /**
@@ -176,6 +189,8 @@ class StakeHealthViewModel(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Called with "is anything watched" after the watch list changes (schedules the worker). */
     private val onWatchChanged: (Boolean) -> Unit = {},
+    /** `getGenesisHash` of an RPC URL, asked before a custom URL is saved (null: not checked). */
+    private val genesisOf: (suspend (rpcUrl: String) -> String)? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -315,14 +330,20 @@ class StakeHealthViewModel(
                     }
                     _state.update { it.copy(unstake = UnstakeState.Signing(plan)) }
                 }
-                val sig = signer.signAndSend(plan.wallet, plan.transaction)
+                val reviewed = plan
+                val sig = signer.signAndSend(plan.wallet) {
+                    // Same transaction as reviewed, only the blockhash is newer: it is valid for about 30 seconds.
+                    withContext(work) { tx.withFreshBlockhash(reviewed) }.also { plan = it }.transaction
+                }
                 _state.update { it.copy(unstake = UnstakeState.Confirming(plan, sig)) }
-                val outcome = withContext(work) { tx.awaitConfirmation(sig) }
+                val outcome = withContext(work) { tx.awaitConfirmation(sig, plan.lastValidBlockHeight) }
                 _state.update { it.copy(unstake = UnstakeState.Done(plan, sig, outcome)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(unstake = UnstakeState.Failed(review.plan.stakeAccount, e.message ?: e.javaClass.simpleName)) }
+                val reason = e.message ?: e.javaClass.simpleName
+                val expired = reason.contains("blockhash", ignoreCase = true) || reason.contains("block height exceeded", ignoreCase = true)
+                _state.update { it.copy(unstake = UnstakeState.Failed(review.plan.stakeAccount, reason, expired)) }
             }
         }
     }
@@ -339,13 +360,13 @@ class StakeHealthViewModel(
 
     /** Watch / stop watching validator [vote] (from a wallet report or a direct validator check). */
     fun toggleWatchValidator(vote: String) {
-        val (entry, slot) = when (val r = _state.value.report) {
-            is ReportState.Ready -> r.report.validators.firstOrNull { it.vote == vote } to r.report.absoluteSlot
-            is ReportState.ValidatorReady -> r.validator.validator.takeIf { it.vote == vote } to r.validator.absoluteSlot
+        val (entry, epoch) = when (val r = _state.value.report) {
+            is ReportState.Ready -> r.report.validators.firstOrNull { it.vote == vote } to r.report.epoch
+            is ReportState.ValidatorReady -> r.validator.validator.takeIf { it.vote == vote } to r.validator.epoch
             else -> null to 0L
         }
         if (entry == null) return
-        toggleWatch(vote) { WatchSeed.newValidator(entry, slot) }
+        toggleWatch(vote) { WatchSeed.newValidator(entry, epoch) }
     }
 
     fun dismissWatchLimit() = _state.update { it.copy(watchLimitHit = false) }
@@ -375,7 +396,7 @@ class StakeHealthViewModel(
                 is CheckResult.Vote -> {
                     val v = res.validator
                     val e = cur.entry(v.validator.vote) ?: return@update cur
-                    val n = e.copy(validators = mapOf(v.validator.vote to WatchSeed.validator(v.validator, v.absoluteSlot)))
+                    val n = e.copy(validators = mapOf(v.validator.vote to WatchSeed.validator(v.validator, v.epoch, e.validators[v.validator.vote])))
                     cur.copy(entries = cur.entries.map { if (it.address == n.address) n else it })
                 }
             }
@@ -386,7 +407,7 @@ class StakeHealthViewModel(
     fun openValidator(vote: String) = push(Screen.Validator(vote))
 
     fun openSettings() {
-        _state.update { it.copy(rpcInput = it.rpcUrl, rpcInvalid = false, rpcSaved = false) }
+        _state.update { it.copy(rpcInput = it.rpcUrl, rpcProblem = null, rpcSaved = false) }
         push(Screen.Settings)
     }
 
@@ -409,16 +430,36 @@ class StakeHealthViewModel(
         return true
     }
 
-    fun onRpcInputChange(s: String) = _state.update { it.copy(rpcInput = s, rpcInvalid = false, rpcSaved = false) }
+    fun onRpcInputChange(s: String) = _state.update { it.copy(rpcInput = s, rpcProblem = null, rpcSaved = false) }
 
+    /** Saves the entered URL after checking that it answers and serves Solana mainnet. */
     fun saveRpc() {
         val url = _state.value.rpcInput.trim()
         if (!Format.isValidRpcUrl(url)) {
-            _state.update { it.copy(rpcInvalid = true, rpcSaved = false) }
+            _state.update { it.copy(rpcProblem = RpcProblem.INVALID_URL, rpcSaved = false) }
             return
         }
+        val ask = genesisOf
+        if (ask == null || url == DEFAULT_RPC_URL) return applyRpc(url)
+        if (_state.value.rpcChecking) return
+        _state.update { it.copy(rpcChecking = true, rpcProblem = null, rpcSaved = false) }
+        viewModelScope.launch {
+            val problem = try {
+                if (withContext(work) { ask(url) } == MAINNET_GENESIS_HASH) null else RpcProblem.NOT_MAINNET
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                RpcProblem.UNREACHABLE
+            }
+            val current = _state.value.rpcInput.trim() == url
+            _state.update { it.copy(rpcChecking = false, rpcProblem = if (current) problem else null) }
+            if (problem == null && current) applyRpc(url)
+        }
+    }
+
+    private fun applyRpc(url: String) {
         store.rpcUrl = url
-        _state.update { it.copy(rpcUrl = url, rpcInput = url, rpcInvalid = false, rpcSaved = true) }
+        _state.update { it.copy(rpcUrl = url, rpcInput = url, rpcProblem = null, rpcSaved = true) }
     }
 
     fun resetRpc() {
@@ -457,10 +498,20 @@ class StakeHealthViewModel(
         }
         val source = sourceFor(_state.value.rpcUrl)
         job = viewModelScope.launch {
+            fun live(f: (UiState) -> UiState) = _state.update { st -> if (generation.get() == gen) f(st) else st }
             val result = try {
+                if (!refresh) {
+                    // The last completed report of this address, if any, is there at once and works offline.
+                    withContext(work) { source.saved(wallet) }?.let { s -> live { it.show(s.result, running = true, updatedAtMs = s.savedAtMs) } }
+                }
                 Result.success(
                     withContext(work) {
-                        source.check(wallet) { step -> if (generation.get() == gen) _state.update { it.withStep(step) } }
+                        source.check(
+                            wallet,
+                            onProgress = { step -> live { it.withStep(step) } },
+                            // Fills an empty screen; a complete older report is replaced only by a complete new one.
+                            onPartial = { part -> live { if (it.completed()) it else it.show(part, running = true, updatedAtMs = null) } },
+                        )
                     },
                 )
             } catch (e: CancellationException) {
@@ -472,20 +523,7 @@ class StakeHealthViewModel(
             result.getOrNull()?.let(::refreshWatch)
             _state.update { st ->
                 result.fold(
-                    onSuccess = { res ->
-                        when (res) {
-                            is CheckResult.Wallet -> st.copy(
-                                report = ReportState.Ready(res.report),
-                                stack = if (refresh) st.stack else listOf(Screen.Home, Screen.Report),
-                                proof = proofFor(st, res.report),
-                            )
-                            // A vote account opens the validator screen directly.
-                            is CheckResult.Vote -> st.copy(
-                                report = ReportState.ValidatorReady(res.validator),
-                                stack = if (refresh) st.stack else listOf(Screen.Home, Screen.Validator(res.validator.validator.vote)),
-                            )
-                        }
-                    },
+                    onSuccess = { res -> st.show(res, running = false, updatedAtMs = clock()) },
                     onFailure = { e ->
                         val f = Texts.failureOf(e)
                         when (val cur = st.report) {
@@ -496,6 +534,35 @@ class StakeHealthViewModel(
                     },
                 )
             }
+        }
+    }
+
+    private fun UiState.completed(): Boolean = when (val r = report) {
+        is ReportState.Ready -> r.updatedAtMs != null
+        is ReportState.ValidatorReady -> r.updatedAtMs != null
+        else -> false
+    }
+
+    /** Puts [res] on screen. The screen itself changes only on the first result, not while the user moves around. */
+    private fun UiState.show(res: CheckResult, running: Boolean, updatedAtMs: Long?): UiState {
+        val progress = when (val r = report) {
+            is ReportState.Loading -> r.progress
+            is ReportState.Ready -> r.refreshing
+            is ReportState.ValidatorReady -> r.refreshing
+            else -> null
+        }.let { if (running) it ?: Progress() else null }
+        val first = report is ReportState.Loading
+        return when (res) {
+            is CheckResult.Wallet -> copy(
+                report = ReportState.Ready(res.report, progress, updatedAtMs = updatedAtMs),
+                stack = if (first) listOf(Screen.Home, Screen.Report) else stack,
+                proof = proofFor(this, res.report),
+            )
+            // A vote account opens the validator screen directly.
+            is CheckResult.Vote -> copy(
+                report = ReportState.ValidatorReady(res.validator, progress, updatedAtMs = updatedAtMs),
+                stack = if (first) listOf(Screen.Home, Screen.Validator(res.validator.validator.vote)) else stack,
+            )
         }
     }
 

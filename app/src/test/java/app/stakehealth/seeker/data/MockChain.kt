@@ -127,11 +127,37 @@ object World {
         return Base64.getEncoder().encodeToString(d)
     }
 
+    /** Four transactions as returned by the RPC, the older ones rebuilt from the case study's list (real signatures and slots). */
     val txsBySignature: Map<String, JSONObject> by lazy {
         val txs = Fixtures.arr("update_commission_txs.json")
-        (0 until txs.length()).map { txs.getJSONObject(it) }
+        val case = Fixtures.arr("case/case_5AC692_commission_changes.json")
+        (0 until case.length()).map { case.getJSONObject(it) }.associate {
+            it.getString("signature") to commissionTx(it.getString("signature"), it.getLong("slot"), RUGGER, it.getInt("commission"))
+        } + (0 until txs.length()).map { txs.getJSONObject(it) }
             .associateBy { it.getJSONObject("transaction").getJSONArray("signatures").getString(0) }
     }
+
+    fun commissionTx(sig: String, slot: Long, vote: String, percent: Int): JSONObject {
+        val info = JSONObject().put("voteAccount", vote).put("commission", percent)
+        val ix = JSONObject().put("programId", app.stakehealth.seeker.core.VOTE_PROGRAM_ID)
+            .put("parsed", JSONObject().put("type", "updateCommission").put("info", info))
+        return JSONObject().put("slot", slot).put("blockTime", 1_796_000_000).put("meta", JSONObject().put("err", JSONObject.NULL))
+            .put("transaction", JSONObject().put("signatures", JSONArray().put(sig)).put("message", JSONObject().put("instructions", JSONArray().put(ix))))
+    }
+
+    /** Lamports charged for the fixture credits: all of them at [RUGGER], 5% elsewhere. */
+    private val commissionPaid = mapOf(RUGGER to 4_000_000L, COGENT to 200_000L, HELIUS to 200_000L, BIG to 20_000_000_000L, DELINQ to 0L)
+
+    private fun voteData(key: String): String =
+        if (key == RUGGER) Fixtures.obj("vote_account_5AC692sp.json").getJSONObject("value").getJSONArray("data").getString(0) else legacyVoteData(key, 5)
+
+    /** `getMultipleAccounts` answer for vote accounts. */
+    fun voteAccountsData(keys: JSONArray): MockResponse = rpcResult(
+        JSONObject().put("context", JSONObject().put("slot", SLOT)).put(
+            "value",
+            JSONArray((0 until keys.length()).map { JSONObject().put("data", JSONArray().put(voteData(keys.getString(it))).put("base64")) }),
+        ),
+    )
 
     fun tokenAccount(mint: String, amount: String, decimals: Int, pubkey: String) = JSONObject()
         .put("pubkey", pubkey)
@@ -158,10 +184,6 @@ object World {
             rpcResult(JSONObject().put("epoch", EPOCH).put("slotIndex", SLOT - EPOCH * 432_000).put("slotsInEpoch", 432_000).put("absoluteSlot", SLOT))
         }
         c.rpc["getVoteAccounts"] = { rpcResult(voteAccounts) }
-        c.rpc["getInflationRate"] = { rpcResult(JSONObject().put("total", 0.0418).put("validator", 0.0418).put("foundation", 0.0).put("epoch", EPOCH)) }
-        c.rpc["getSupply"] = {
-            rpcResult(JSONObject().put("context", JSONObject().put("slot", SLOT)).put("value", JSONObject().put("total", 600_000_000_000_000_000L).put("circulating", 1).put("nonCirculating", 1)))
-        }
         // Two 60 s samples: 150 + 160 slots -> 120 s * 1000 / 310 = 387 ms per slot.
         c.rpc["getRecentPerformanceSamples"] = {
             rpcResult(
@@ -184,9 +206,10 @@ object World {
             val addrs = p.getJSONArray(0)
             rpcResult(
                 JSONArray((0 until addrs.length()).map { i ->
-                    val rugged = addrs.getString(i) == stakePubkeys[0]
-                    JSONObject().put("epoch", EPOCH - 1).put("effectiveSlot", 478_656_001).put("amount", if (rugged) 0 else 1_500_000)
-                        .put("postBalance", 12_000_000_000).put("commission", if (rugged) 100 else 5)
+                    val a = addrs.getString(i)
+                    JSONObject().put("epoch", p.getJSONObject(1).getLong("epoch")).put("effectiveSlot", 478_656_001)
+                        .put("amount", commissionPaid[a] ?: if (a == stakePubkeys[0]) 0L else 1_500_000L)
+                        .put("postBalance", 12_000_000_000).put("commission", JSONObject.NULL)
                 }),
             )
         }
@@ -199,13 +222,10 @@ object World {
                         .put("value", JSONObject().put("data", JSONArray().put("").put("base64")).put("lamports", 5).put("owner", "11111111111111111111111111111111")),
                 )
             }
-            val data = if (key == RUGGER) {
-                Fixtures.obj("vote_account_5AC692sp.json").getJSONObject("value").getJSONArray("data").getString(0)
-            } else {
-                legacyVoteData(key, 5)
-            }
+            val data = voteData(key)
             rpcResult(JSONObject().put("context", JSONObject().put("slot", SLOT)).put("value", JSONObject().put("data", JSONArray().put(data).put("base64")).put("lamports", 1).put("owner", app.stakehealth.seeker.core.VOTE_PROGRAM_ID)))
         }
+        c.rpc["getMultipleAccounts"] = { p -> voteAccountsData(p.getJSONArray(0)) }
         c.rpc["getSignaturesForAddress"] = { p ->
             rpcResult(if (p.getString(0) == RUGGER_WITHDRAWER) Fixtures.arr("withdrawer_signatures.json") else JSONArray())
         }

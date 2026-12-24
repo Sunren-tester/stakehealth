@@ -6,8 +6,8 @@ import java.nio.ByteOrder
 /** `u64::MAX`: the deactivation epoch of a stake that is not deactivating. */
 val U64_MAX: ULong = ULong.MAX_VALUE
 
-/** Reward paid for the previous epoch: lamports and the commission (percent) at that time. */
-data class LastReward(val lamports: ULong, val commission: Int?)
+/** Reward paid for the previous epoch. (The RPC's `commission` field is always null now; see [EpochPayout].) */
+data class LastReward(val lamports: ULong)
 
 /** One stake account of the user (Rust `StakeAcct`). */
 data class StakeAccount(
@@ -36,10 +36,7 @@ data class VoteAccount(
     val blockRevenueCollector: String? = null,
     /** V4 only. */
     val blockRevenueCommissionBps: Int? = null,
-) {
-    /** Inflation commission in whole percent (bps / 100, truncated). */
-    val commissionPercent: Int get() = inflationRewardsCommissionBps / 100
-}
+)
 
 private class Le(private val data: ByteArray) {
     private val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)

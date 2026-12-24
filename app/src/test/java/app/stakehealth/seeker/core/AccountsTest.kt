@@ -64,7 +64,6 @@ class AccountsTest {
         assertEquals("mAjUnn5gtF4wWkMMRSKpaYntZmdFas9eRVGs8Uxr9uu", va.authorizedWithdrawer)
         // Snapshot taken after the epoch-1108 lowering: inflation commission back to 0.
         assertEquals(0, va.inflationRewardsCommissionBps)
-        assertEquals(0, va.commissionPercent)
         assertEquals("5AC692spnjbegP7ttCXJEzUe8S81sLYsqJd8Ae6Zv1xU", va.inflationRewardsCollector)
         assertEquals(va.node, va.blockRevenueCollector)
         assertEquals(10_000, va.blockRevenueCommissionBps)

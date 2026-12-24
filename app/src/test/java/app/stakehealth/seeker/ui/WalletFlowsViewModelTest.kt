@@ -44,9 +44,8 @@ class WalletFlowsViewModelTest {
     private class FakeStore(override var recent: List<String> = emptyList(), override var rpcUrl: String = DEFAULT_RPC_URL) : SettingsStore
 
     private inner class FakeSource : ReportSource {
-        override suspend fun report(wallet: String, onProgress: (Step) -> Unit): Report = error("unused")
-        override suspend fun validator(vote: String, onProgress: (Step) -> Unit): ValidatorReport = error("unused")
-        override suspend fun check(address: String, onProgress: (Step) -> Unit): CheckResult = CheckResult.Wallet(makeReport(address))
+        override suspend fun check(address: String, onProgress: (Step) -> Unit, onPartial: (CheckResult) -> Unit): CheckResult =
+            CheckResult.Wallet(makeReport(address))
     }
 
     private inner class FakeTx : StakeTxSource {
@@ -62,18 +61,27 @@ class WalletFlowsViewModelTest {
                 createdAtMs = now,
             )
         }
-        override suspend fun awaitConfirmation(signature: String, timeoutMs: Long, intervalMs: Long) = Confirmation.Confirmed
+        override suspend fun withFreshBlockhash(plan: DeactivatePlan): DeactivatePlan {
+            val msg = DeactivateTx.message(plan.wallet, plan.stakeAccount, vote) // any other 32 bytes
+            return plan.copy(blockhash = vote, lastValidBlockHeight = 777, message = msg, transaction = DeactivateTx.unsignedTransaction(msg))
+        }
+        var waitedFor = 0L
+        override suspend fun awaitConfirmation(signature: String, lastValidBlockHeight: Long, timeoutMs: Long, intervalMs: Long): Confirmation {
+            waitedFor = lastValidBlockHeight
+            return Confirmation.Confirmed
+        }
     }
 
-    private inner class FakeSigner(val forge: Boolean = false) : WalletSigner {
+    private inner class FakeSigner(val forge: Boolean = false, val failure: String? = null) : WalletSigner {
         val messages = mutableListOf<String>()
         val txs = mutableListOf<ByteArray>()
         override suspend fun signMessage(wallet: String, message: ByteArray): ByteArray {
             messages += String(message, Charsets.UTF_8)
             return key.sign(if (forge) message + 1 else message)
         }
-        override suspend fun signAndSend(wallet: String, transaction: ByteArray): String {
-            txs += transaction
+        override suspend fun signAndSend(wallet: String, transaction: suspend () -> ByteArray): String {
+            txs += transaction()
+            failure?.let { throw IllegalStateException(it) }
             return "5igSig"
         }
     }
@@ -98,7 +106,7 @@ class WalletFlowsViewModelTest {
         wallet = w, epoch = 1108, slotIndex = 100, slotsInEpoch = 432_000, absoluteSlot = 478_656_100,
         slotTimeMs = 400, cluster = ClusterStats(1, 0, 1, 1uL), solUsd = BigDecimal("150"), rewardsKnown = true,
         stakeAccounts = listOf(
-            StakeEntry(StakeAccount(stake, vote, 5_000_000_000uL, 1uL, U64_MAX, staker = wallet, withdrawer = wallet), 5_002_282_880uL, Health(90, emptyList()), 5, null),
+            StakeEntry(StakeAccount(stake, vote, 5_000_000_000uL, 1uL, U64_MAX, staker = wallet, withdrawer = wallet), 5_002_282_880uL, Health(90, emptyList()), 500),
         ),
         validators = emptyList(), lsts = emptyList(), warnings = emptyList(),
     )
@@ -154,8 +162,12 @@ class WalletFlowsViewModelTest {
         vm.confirmUnstake(signer)
         advanceUntilIdle()
         assertEquals(1, signer.txs.size)
-        assertTrue(signer.txs.single().contentEquals(review.plan.transaction))
+        // The reviewed transaction with the newest blockhash, fetched when the wallet was open.
         val done = st.unstake as UnstakeState.Done
+        assertTrue(signer.txs.single().contentEquals(done.plan.transaction))
+        assertFalse(signer.txs.single().contentEquals(review.plan.transaction))
+        assertEquals(DeactivateTx.message(wallet, stake, vote).toList(), done.plan.message.toList())
+        assertEquals(777L, tx.waitedFor)
         assertEquals("5igSig", done.signature)
         assertEquals(Confirmation.Confirmed, done.outcome)
         assertEquals(1, tx.prepared)
@@ -187,5 +199,17 @@ class WalletFlowsViewModelTest {
         assertEquals(2, tx.prepared)
         assertTrue(signer.txs.isEmpty())
         assertFalse((st.unstake as UnstakeState.Review).plan.canSign)
+    }
+
+    @Test fun expiredBlockhashIsExplained() = runTest(dispatcher) {
+        vm.onWalletConnected(wallet)
+        advanceUntilIdle()
+        for ((message, expired) in listOf("Transaction simulation failed: Blockhash not found" to true, "User declined" to false)) {
+            vm.openUnstake(stake)
+            advanceUntilIdle()
+            vm.confirmUnstake(FakeSigner(failure = message))
+            advanceUntilIdle()
+            assertEquals(UnstakeState.Failed(stake, message, expired), st.unstake)
+        }
     }
 }

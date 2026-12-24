@@ -1,0 +1,112 @@
+[
+{
+"epoch": 1101,
+"grossLamports": 1256141990,
+"commissionPaid": null
+},
+{
+"epoch": 1102,
+"grossLamports": 1540221925,
+"commissionPaid": null
+},
+{
+"epoch": 1103,
+"grossLamports": 971495827,
+"commissionPaid": 971495729
+},
+{
+"epoch": 1104,
+"grossLamports": 968055382,
+"commissionPaid": 968055287
+},
+{
+"epoch": 1105,
+"grossLamports": 1541730644,
+"commissionPaid": 1541730554
+},
+{
+"epoch": 1106,
+"grossLamports": 1258777648,
+"commissionPaid": 1258777543
+},
+{
+"epoch": 1107,
+"grossLamports": 1266683794,
+"commissionPaid": 1266683696
+},
+{
+"epoch": 1108,
+"grossLamports": 694945246,
+"commissionPaid": 694945160
+},
+{
+"epoch": 1109,
+"grossLamports": 1265405994,
+"commissionPaid": 1265405910
+},
+{
+"epoch": 1110,
+"grossLamports": 1550210526,
+"commissionPaid": 1550210429
+},
+{
+"epoch": 1111,
+"grossLamports": 1551237540,
+"commissionPaid": 1551237455
+},
+{
+"epoch": 1112,
+"grossLamports": 1269627120,
+"commissionPaid": 1269627024
+},
+{
+"epoch": 1113,
+"grossLamports": 1831024860,
+"commissionPaid": 1831024767
+},
+{
+"epoch": 1114,
+"grossLamports": 2103306180,
+"commissionPaid": 2103306085
+},
+{
+"epoch": 1115,
+"grossLamports": 1264097196,
+"commissionPaid": 1264097091
+},
+{
+"epoch": 1116,
+"grossLamports": 1262879154,
+"commissionPaid": 1262879052
+},
+{
+"epoch": 1117,
+"grossLamports": 1545403604,
+"commissionPaid": 1545403516
+},
+{
+"epoch": 1118,
+"grossLamports": 697211562,
+"commissionPaid": 697211465
+},
+{
+"epoch": 1119,
+"grossLamports": 981935592,
+"commissionPaid": 981935503
+},
+{
+"epoch": 1120,
+"grossLamports": 1264051580,
+"commissionPaid": 1264051476
+},
+{
+"epoch": 1121,
+"grossLamports": 1547748292,
+"commissionPaid": 1547748200
+},
+{
+"epoch": 1122,
+"grossLamports": 1263253304,
+"commissionPaid": 1263253202
+}
+]

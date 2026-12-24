@@ -44,10 +44,14 @@ internal class RetryingHttp(
     /** HTTP 429 responses seen (including ones later retried successfully). */
     val rateLimited = AtomicInteger()
 
-    /** Executes [request] and returns the body of a 2xx response. */
-    suspend fun fetch(request: Request): String {
+    /**
+     * Executes [request] and returns the body of a 2xx response. Every attempt, retries included, first waits for
+     * [pacer]; a 429 also pushes back the pacer, so parallel calls of the same method stop hitting the limit.
+     */
+    suspend fun fetch(request: Request, pacer: Pacer? = null): String {
         var attempt = 0
         while (true) {
+            pacer?.await()
             val outcome = permits.withPermit {
                 requests.incrementAndGet()
                 try {
@@ -69,12 +73,41 @@ internal class RetryingHttp(
             val backoff = (policy.baseDelayMs shl attempt.coerceAtMost(10)) + Random.nextLong(policy.baseDelayMs / 4 + 1)
             val wait = ((err as? HttpStatusException)?.retryAfterMs ?: backoff).coerceIn(0, policy.maxDelayMs)
             attempt++
-            delay(wait)
+            if (pacer != null && err is HttpStatusException && err.code == 429) pacer.pushBack(wait) else delay(wait)
         }
     }
 
     private fun retryAfterMs(r: Response): Long? =
         r.header("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.times(1000)
+}
+
+/** At most [calls] requests may start in any [windowMs]. */
+data class RateLimit(val calls: Int, val windowMs: Long)
+
+/** Keeps to a [RateLimit]: callers get start times in the order they ask and suspend until then. */
+internal class Pacer(private val limit: RateLimit) {
+    private val lock = Any()
+
+    /** The last [RateLimit.calls] start times given out, oldest first; some may lie ahead. */
+    private val starts = ArrayDeque<Long>()
+    private var blockedUntil = 0L
+
+    suspend fun await() {
+        while (true) {
+            val start = synchronized(lock) {
+                var t = maxOf(System.currentTimeMillis(), blockedUntil, starts.lastOrNull() ?: 0)
+                if (starts.size >= limit.calls) t = maxOf(t, starts.removeFirst() + limit.windowMs)
+                starts.addLast(t)
+                t
+            }
+            delay(start - System.currentTimeMillis())
+            // The server may have asked for a pause meanwhile: then queue again.
+            if (synchronized(lock) { start >= blockedUntil }) return
+        }
+    }
+
+    /** No call starts within the next [ms] (server said "too many requests"). */
+    fun pushBack(ms: Long) = synchronized(lock) { blockedUntil = maxOf(blockedUntil, System.currentTimeMillis() + ms) }
 }
 
 private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->

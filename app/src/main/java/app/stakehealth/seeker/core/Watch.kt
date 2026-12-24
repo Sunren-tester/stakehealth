@@ -3,14 +3,11 @@ package app.stakehealth.seeker.core
 /** At most this many addresses can be watched (each costs RPC calls every hour). */
 const val MAX_WATCHED = 5
 
-/** Commission changes kept per watched validator (enough for the rug detector). */
-const val WATCH_HISTORY_CAP = 30
-
 /** Alert keys remembered for deduplication. */
 const val SEEN_ALERTS_CAP = 100
 
-/** Slot time assumed when it could not be measured (the protocol target). */
-const val DEFAULT_SLOT_MS = 400L
+/** Slot time assumed when it could not be measured (the protocol target since epoch 1052, SIMD-0525). */
+const val DEFAULT_SLOT_MS = 200L
 
 /** An account scoring at least this is "healthy" for the streak. */
 const val HEALTHY_SCORE = 80
@@ -24,15 +21,13 @@ data class EpochClock(
     /** Measured average slot time; null when unknown ([DEFAULT_SLOT_MS] is assumed). */
     val slotTimeMs: Long?,
 ) {
-    val msLeft: Long
-        get() = (slotsInEpoch - slotIndex).coerceAtLeast(0) * (slotTimeMs?.takeIf { it > 0 } ?: DEFAULT_SLOT_MS)
+    private val slotMs: Long get() = slotTimeMs?.takeIf { it > 0 } ?: DEFAULT_SLOT_MS
 
-    /** Whole hours until the epoch ends, rounded to nearest. */
-    val hoursLeft: Long get() = (msLeft + 1_800_000) / 3_600_000
+    val msLeft: Long get() = (slotsInEpoch - slotIndex).coerceAtLeast(0) * slotMs
 
-    /** True when [slot] lies in the second half of the current epoch. */
-    fun isSecondHalfOfCurrentEpoch(slot: Long): Boolean =
-        epochOf(slot) == epoch && (slot % SLOTS_PER_EPOCH) * 2 >= slotsInEpoch
+    /** Whole hours until [target] (this epoch or a later one) ends, rounded to nearest; 0 when it is over. */
+    fun hoursUntilEndOf(target: Long): Long =
+        if (target < epoch) 0 else (msLeft + (target - epoch) * slotsInEpoch * slotMs + 1_800_000) / 3_600_000
 }
 
 enum class WatchKind { WALLET, VALIDATOR }
@@ -40,35 +35,24 @@ enum class WatchKind { WALLET, VALIDATOR }
 /** What we last knew about one validator a watched address depends on. */
 data class ValidatorWatch(
     val vote: String,
-    /** Percent from `getVoteAccounts`; null when the validator is not listed. */
-    val commission: Int?,
+    /** Displayed commission; null when the validator is not listed. */
+    val displayedBps: Int?,
     val delinquent: Boolean?,
-    /** Withdraw authority (signs commission changes); null until the vote account was read. */
-    val withdrawer: String? = null,
-    /** Newest withdrawer signature already processed. */
-    val lastSignature: String? = null,
-    /** Signatures at or below this slot are treated as already processed. */
-    val lastSeenSlot: Long = 0,
-    /** Known commission changes, oldest first, capped at [WATCH_HISTORY_CAP]. */
-    val changes: List<CommissionChange> = emptyList(),
-    /** Commission before the oldest entry of [changes], if known. */
-    val initialPercent: Int? = null,
-    /** Rug verdict over [changes]; null when the history could never be read. */
-    val verdict: RugVerdict? = null,
+    /** Epoch of the last check: a change seen later was made in this epoch or after it. */
+    val lastEpoch: Long? = null,
+    /** Payout of the newest closed epoch read so far. */
+    val payout: EpochPayout? = null,
+    /** Repeated pattern found by the last full check; background checks do not read transactions. */
+    val pattern: CommissionPattern? = null,
 )
 
 /** What one background check saw for one validator. */
 data class Observation(
     val vote: String,
-    val commission: Int?,
+    val displayedBps: Int?,
     val delinquent: Boolean?,
-    val withdrawer: String?,
-    /** Commission changes from signatures not processed before. */
-    val newChanges: List<CommissionChange>,
-    /** False when the withdrawer's signatures/transactions could not be read this time. */
-    val historyRead: Boolean,
-    val lastSignature: String?,
-    val lastSeenSlot: Long,
+    /** Newest closed epoch's payout; null when it was not read this time. */
+    val payout: EpochPayout? = null,
 )
 
 /** A "healthy epochs in a row" counter for one watched wallet. */
@@ -106,126 +90,60 @@ sealed class Alert {
     }
 
     /**
-     * Commission went up. [lateInEpoch]: the raise happened in the second half of the current epoch,
-     * [hoursLeft] before rewards are paid (the rug pattern).
+     * The displayed commission went up. By the protocol rule it cannot affect rewards before [fromEpoch];
+     * [exact] is false when the raise may have been made in an earlier epoch than it was noticed.
      */
     data class CommissionRaised(
         override val address: String,
         override val vote: String,
-        val from: Int?,
-        val to: Int,
+        val fromBps: Int,
+        val toBps: Int,
+        /** Epoch in which the raise was noticed. */
         val epoch: Long,
-        val lateInEpoch: Boolean,
-        val hoursLeft: Long,
+        val fromEpoch: Long,
+        val exact: Boolean,
+        /** Hours until the end of `fromEpoch - 1`, the last moment to deactivate and avoid the new rate. */
+        val hoursToAct: Long,
     ) : Alert() {
-        override val key get() = "raise:$vote:$epoch:$to"
-    }
-
-    /** The rug detector now says ACTIVE (raised this epoch, not lowered yet). */
-    data class RugActive(
-        override val address: String,
-        override val vote: String,
-        val percent: Int,
-        val previousCycles: Int,
-        val epoch: Long,
-        val lateInEpoch: Boolean,
-        val hoursLeft: Long,
-    ) : Alert() {
-        override val key get() = "rug:$vote:$epoch"
+        val lastEpochToAct: Long get() = fromEpoch - 1
+        override val key get() = "raise:$vote:$epoch:$toBps"
     }
 }
 
 /** Pure decision logic for the watch list: old state + new observations -> new state + alerts. */
 object WatchLogic {
 
-    /** Folds one [Observation] into the previous state of that validator. */
-    fun merge(old: ValidatorWatch?, obs: Observation, clock: EpochClock): ValidatorWatch {
-        if (!obs.historyRead) {
-            // Keep the old history and cursor so the unread signatures are retried next time.
-            return (old ?: ValidatorWatch(obs.vote, null, null)).copy(
-                commission = obs.commission,
-                delinquent = obs.delinquent,
-                withdrawer = obs.withdrawer ?: old?.withdrawer,
-            )
-        }
-        val oldChanges = old?.changes.orEmpty()
-        val all = (oldChanges + obs.newChanges)
-            .distinctBy { Triple(it.slot, it.signature, it.newPercent) }
-            .sortedBy { it.slot }
-        val kept = all.takeLast(WATCH_HISTORY_CAP)
-        val dropped = all.size - kept.size
-        val initial = when {
-            dropped > 0 -> all[dropped - 1].newPercent
-            oldChanges.isNotEmpty() -> old?.initialPercent
-            // First changes ever seen: the commission before them is the one we knew.
-            obs.newChanges.isNotEmpty() -> old?.commission
-            else -> old?.initialPercent
-        }
-        return ValidatorWatch(
-            vote = obs.vote,
-            commission = obs.commission,
-            delinquent = obs.delinquent,
-            withdrawer = obs.withdrawer ?: old?.withdrawer,
-            lastSignature = obs.lastSignature ?: old?.lastSignature,
-            lastSeenSlot = maxOf(obs.lastSeenSlot, old?.lastSeenSlot ?: 0),
-            changes = kept,
-            initialPercent = initial,
-            verdict = RugDetector.analyze(kept, clock.absoluteSlot, initial).verdict,
-        )
-    }
+    /** Folds one [Observation] into the previous state of that validator. A value not read keeps the old one. */
+    fun merge(old: ValidatorWatch?, obs: Observation, clock: EpochClock): ValidatorWatch = ValidatorWatch(
+        vote = obs.vote,
+        displayedBps = obs.displayedBps ?: old?.displayedBps,
+        delinquent = obs.delinquent,
+        lastEpoch = if (obs.displayedBps != null) clock.epoch else old?.lastEpoch,
+        payout = obs.payout ?: old?.payout,
+        pattern = old?.pattern,
+    )
 
     /**
-     * Alerts for one validator of [address]. A validator seen for the first time ([old] null) only sets
-     * the baseline. At most one commission alert per call: an ACTIVE rug verdict supersedes the plain raise.
+     * Alerts for one validator of [address]. A validator seen for the first time ([old] null) only sets the baseline.
+     * A validator with a known repeated pattern raises its commission every epoch; the report already says so, and
+     * no alert is sent for each raise.
      */
-    fun decide(address: String, old: ValidatorWatch?, new: ValidatorWatch, obs: Observation, clock: EpochClock): List<Alert> {
+    fun decide(address: String, old: ValidatorWatch?, new: ValidatorWatch, clock: EpochClock): List<Alert> {
         if (old == null) return emptyList()
         val out = mutableListOf<Alert>()
         if (old.delinquent == false && new.delinquent == true) {
             out += Alert.Delinquent(address, new.vote, clock.epoch)
         }
-
-        // Raises seen in new commission-change transactions, relative to the value before each.
-        var prev: Int? = old.changes.lastOrNull()?.newPercent ?: old.commission
-        var raise: Pair<Int?, CommissionChange?>? = null
-        var raiseTo: Int? = null
-        if (obs.historyRead) {
-            for (c in obs.newChanges.sortedBy { it.slot }) {
-                val p = prev
-                if (p != null && c.newPercent > p) {
-                    raise = p to c
-                    raiseTo = c.newPercent
-                }
-                prev = c.newPercent
-            }
-        }
-        // Fallback: getVoteAccounts shows a higher commission than last time.
-        if (raise == null && old.commission != null && new.commission != null && new.commission > old.commission) {
-            raise = old.commission to null
-            raiseTo = new.commission
-        }
-
-        val becameActive = new.verdict == RugVerdict.ACTIVE && old.verdict != RugVerdict.ACTIVE
-        if (becameActive) {
-            val last = new.changes.lastOrNull()
-            val cycles = RugDetector.analyze(new.changes, clock.absoluteSlot, new.initialPercent).cycleCount
-            out += Alert.RugActive(
-                address = address,
-                vote = new.vote,
-                percent = last?.newPercent ?: new.commission ?: 0,
-                previousCycles = cycles,
-                epoch = clock.epoch,
-                lateInEpoch = last != null && clock.isSecondHalfOfCurrentEpoch(last.slot),
-                hoursLeft = clock.hoursLeft,
+        val from = old.displayedBps
+        val to = new.displayedBps
+        if (new.pattern == null && from != null && to != null && to > from) {
+            val madeIn = old.lastEpoch ?: clock.epoch
+            // Never earlier than the current epoch: its rewards are the first that are still being earned.
+            val first = maxOf(CommissionRule.firstRewardEpoch(madeIn), clock.epoch)
+            out += Alert.CommissionRaised(
+                address, new.vote, from, to, clock.epoch, first,
+                exact = old.lastEpoch == clock.epoch, hoursToAct = clock.hoursUntilEndOf(first - 1),
             )
-        } else if (raise != null && raiseTo != null) {
-            val change = raise.second
-            val late = if (change != null) {
-                clock.isSecondHalfOfCurrentEpoch(change.slot)
-            } else {
-                clock.slotIndex * 2 >= clock.slotsInEpoch
-            }
-            out += Alert.CommissionRaised(address, new.vote, raise.first, raiseTo, clock.epoch, late, clock.hoursLeft)
         }
         return out
     }
@@ -240,7 +158,7 @@ object WatchLogic {
         for (obs in observations) {
             val old = entry.validators[obs.vote]
             val new = merge(old, obs, clock)
-            alerts += decide(entry.address, old, new, obs, clock)
+            alerts += decide(entry.address, old, new, clock)
             validators[obs.vote] = new
         }
         return entry.copy(validators = validators) to alerts

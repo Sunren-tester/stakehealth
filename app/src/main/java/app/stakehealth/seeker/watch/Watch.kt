@@ -23,6 +23,7 @@ import app.stakehealth.seeker.R
 import app.stakehealth.seeker.core.Alert
 import app.stakehealth.seeker.core.WatchLogic
 import app.stakehealth.seeker.core.WatchState
+import app.stakehealth.seeker.data.RetryPolicy
 import app.stakehealth.seeker.data.SolanaRpc
 import app.stakehealth.seeker.data.WatchChecker
 import app.stakehealth.seeker.data.WatchCodec
@@ -75,7 +76,7 @@ class WatchWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         if (snapshot.entries.isEmpty()) return Result.success()
         val rpcUrl = PrefsSettingsStore(applicationContext).rpcUrl
         val run = try {
-            WatchChecker(SolanaRpc(rpcUrl, recommendedClient())).run(snapshot)
+            WatchChecker(SolanaRpc(rpcUrl, recommendedClient(), retry = RetryPolicy(maxRetries = 3))).run(snapshot)
         } catch (e: Exception) {
             return if (runAttemptCount < 2) Result.retry() else Result.success()
         }

@@ -3,9 +3,6 @@ package app.stakehealth.seeker.data
 import app.stakehealth.seeker.core.StakeAccount
 import app.stakehealth.seeker.core.Validator
 import app.stakehealth.seeker.core.parseStake
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -19,6 +16,9 @@ import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 
 const val DEFAULT_RPC_URL = "https://api.mainnet-beta.solana.com"
+
+/** `getGenesisHash` of mainnet-beta. */
+const val MAINNET_GENESIS_HASH = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
 const val STAKE_PROGRAM_ID = "Stake11111111111111111111111111111111111111"
 const val TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 const val TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
@@ -49,8 +49,8 @@ data class EpochInfo(val epoch: Long, val slotIndex: Long, val slotsInEpoch: Lon
 data class VoteAccountInfo(
     val votePubkey: String,
     val nodePubkey: String,
-    /** Percent. */
-    val commission: Int,
+    /** Displayed inflation commission in basis points. */
+    val commissionBps: Int,
     val activatedStake: ULong,
     /** `[epoch, credits, prevCredits]` triples. */
     val epochCredits: List<Triple<Long, Long, Long>>,
@@ -60,16 +60,20 @@ data class VoteAccountInfo(
     fun creditsIn(epoch: Long): ULong =
         epochCredits.firstOrNull { it.first == epoch }?.let { (it.second - it.third).coerceAtLeast(0).toULong() } ?: 0uL
 
+    /** Gross reward of [epoch] in lamports (credits are lamports since epoch 1065); null when there is no entry. */
+    fun grossLamports(epoch: Long): Long? =
+        epochCredits.firstOrNull { it.first == epoch }?.let { (it.second - it.third).coerceAtLeast(0) }
+
     /** Core [Validator] scored on the last full epoch (`currentEpoch - 1`). */
     fun toValidator(currentEpoch: Long) =
-        Validator(votePubkey, commission, delinquent, activatedStake, creditsIn(currentEpoch - 1))
+        Validator(votePubkey, delinquent, activatedStake, creditsIn(currentEpoch - 1))
 }
 
 /** A stake account as fetched: decoded state plus its total balance. */
 data class FetchedStake(val account: StakeAccount, val lamports: ULong)
 
 /** `getInflationReward` entry; null entries in results mean "no reward". */
-data class InflationReward(val epoch: Long, val effectiveSlot: Long, val amount: ULong, val postBalance: ULong, val commission: Int?)
+data class InflationReward(val epoch: Long, val effectiveSlot: Long, val amount: ULong, val postBalance: ULong)
 
 /** An account as returned by `getAccountInfo` (base64). */
 class RawAccount(val owner: String, val data: ByteArray, val lamports: ULong = 0uL)
@@ -126,21 +130,30 @@ data class TokenBalance(
  * Give [client] a read timeout of at least ~45 s: on the public endpoint `getInflationReward` takes
  * 8–30 s (OkHttp's 10 s default makes it time out). See [recommendedClient].
  */
-class SolanaRpc(
+class SolanaRpc private constructor(
     private val url: String,
-    client: OkHttpClient,
-    maxConcurrency: Int = 4,
-    retry: RetryPolicy = RetryPolicy(),
-    /**
-     * Minimum spacing (ms) between first attempts of a method. The public endpoint allows
-     * `getTransaction` only 10 times per 10 s per IP (`x-ratelimit-method-limit: 10`); a burst of 25
-     * otherwise turns into a 429 retry storm that can exhaust the retries.
-     */
-    methodPacingMs: Map<String, Long> = if (url == DEFAULT_RPC_URL) PUBLIC_RPC_PACING_MS else emptyMap(),
+    private val http: RetryingHttp,
+    private val pacers: Map<String, Pacer>,
+    private val cache: CacheUse?,
 ) {
-    private val http = RetryingHttp(client, maxConcurrency, retry)
+    constructor(
+        url: String,
+        client: OkHttpClient,
+        maxConcurrency: Int = 6,
+        retry: RetryPolicy = RetryPolicy(),
+        /** Limits per method, retries included. Null: the shared [PUBLIC_RPC_LIMITS] for the public endpoint, none for others. */
+        limits: Map<String, RateLimit>? = null,
+    ) : this(
+        url,
+        RetryingHttp(client, maxConcurrency, retry),
+        limits?.mapValues { (_, l) -> Pacer(l) } ?: if (url == DEFAULT_RPC_URL) PUBLIC_RPC_PACERS else emptyMap(),
+        null,
+    )
+
     private val ids = AtomicLong()
-    private val pacers = methodPacingMs.mapValues { (_, ms) -> Pacer(ms) }
+
+    /** The same connection, limits and pacing, using [cache] for its answers. */
+    fun withCache(cache: CacheUse): SolanaRpc = SolanaRpc(url, http, pacers, cache)
 
     /** HTTP requests sent, including retries. */
     val requestCount: Int get() = http.requests.get()
@@ -151,10 +164,19 @@ class SolanaRpc(
     /** Scheme and host of the endpoint, safe to display. */
     val endpointLabel: String get() = redactUrl(url)
 
+    /** Tells endpoints apart in cache keys, which are stored hashed only. May contain an API key: never display it. */
+    internal val cacheId: String get() = url
+
     override fun toString() = "SolanaRpc(${redactUrl(url)})"
 
-    /** Raw call: returns the `result` member (JSONObject, JSONArray, number, or [JSONObject.NULL]). */
-    suspend fun call(method: String, params: JSONArray = JSONArray()): Any {
+    /**
+     * Raw call: returns the `result` member (JSONObject, JSONArray, number, or [JSONObject.NULL]).
+     * [final]: a non-null answer can never change, so a saved one is used instead of asking again.
+     */
+    suspend fun call(method: String, params: JSONArray = JSONArray(), final: Boolean = false): Any {
+        val key = "$url|$method|$params"
+        cache?.read(key, final)?.let { saved -> runCatching { return JSONObject(saved).get("result") } }
+        if (cache?.offline == true) throw RpcError.Network("$method: $NOT_CACHED")
         val body = JSONObject()
             .put("jsonrpc", "2.0")
             .put("id", ids.incrementAndGet())
@@ -162,9 +184,8 @@ class SolanaRpc(
             .put("params", params)
             .toString()
             .toRequestBody(JSON)
-        pacers[method]?.await()
         val text = try {
-            http.fetch(Request.Builder().url(url).post(body).build())
+            http.fetch(Request.Builder().url(url).post(body).build(), pacers[method])
         } catch (e: HttpStatusException) {
             throw if (e.code == 429) RpcError.RateLimited(e.retryAfterMs) else RpcError.Network("$method: HTTP ${e.code}")
         } catch (e: IOException) {
@@ -177,8 +198,13 @@ class SolanaRpc(
         }
         obj.optJSONObject("error")?.let { throw mapError(it) }
         if (!obj.has("result")) throw RpcError.Network("$method: no result")
-        return obj.get("result")
+        val result = obj.get("result")
+        if (cache != null && !(final && result == JSONObject.NULL)) cache.save(key, text, final)
+        return result
     }
+
+    /** Hash of the cluster's first block: tells mainnet from devnet, testnet and private clusters. */
+    suspend fun getGenesisHash(): String = call("getGenesisHash") as? String ?: throw RpcError.Network("getGenesisHash: unexpected answer")
 
     suspend fun getEpochInfo(): EpochInfo {
         val r = call("getEpochInfo") as JSONObject
@@ -194,7 +220,8 @@ class SolanaRpc(
             VoteAccountInfo(
                 votePubkey = v.getString("votePubkey"),
                 nodePubkey = v.optString("nodePubkey"),
-                commission = v.optInt("commission"),
+                // Older nodes return only whole percent.
+                commissionBps = v.optInt("inflationRewardsCommissionBps", v.optInt("commission") * 100),
                 activatedStake = v.optString("activatedStake", "0").toULongOrNull() ?: 0uL,
                 epochCredits = credits,
                 delinquent = delinquent,
@@ -249,7 +276,8 @@ class SolanaRpc(
         addresses.chunked(INFLATION_REWARD_BATCH).flatMap { chunk ->
             val cfg = JSONObject()
             if (epoch != null) cfg.put("epoch", epoch)
-            val r = call("getInflationReward", JSONArray().put(JSONArray(chunk)).put(cfg)) as JSONArray
+            // Payouts of a named epoch are final: while they are being paid the RPC answers with an error instead.
+            val r = call("getInflationReward", JSONArray().put(JSONArray(chunk)).put(cfg), final = epoch != null) as JSONArray
             (0 until chunk.size).map { i ->
                 r.optJSONObject(i)?.let {
                     InflationReward(
@@ -257,7 +285,6 @@ class SolanaRpc(
                         effectiveSlot = it.optLong("effectiveSlot"),
                         amount = it.optString("amount", "0").toULongOrNull() ?: 0uL,
                         postBalance = it.optString("postBalance", "0").toULongOrNull() ?: 0uL,
-                        commission = if (it.has("commission") && !it.isNull("commission")) it.getInt("commission") else null,
                     )
                 }
             }
@@ -290,6 +317,23 @@ class SolanaRpc(
         )
     }
 
+    /** Raw data of many accounts (100 per call); accounts that do not exist are absent. */
+    suspend fun getAccountsData(pubkeys: List<String>): Map<String, ByteArray> {
+        val out = HashMap<String, ByteArray>()
+        for (chunk in pubkeys.distinct().chunked(100)) {
+            val r = call("getMultipleAccounts", JSONArray().put(JSONArray(chunk)).put(JSONObject().put("encoding", "base64"))) as JSONObject
+            val values = r.optJSONArray("value") ?: throw RpcError.Network("getMultipleAccounts: no value")
+            chunk.forEachIndexed { i, key ->
+                values.optJSONObject(i)?.optJSONArray("data")?.optString(0)?.let { out[key] = Base64.getDecoder().decode(it) }
+            }
+        }
+        return out
+    }
+
+    /** Current block height (commitment `confirmed`), to tell whether a blockhash has expired. */
+    suspend fun getBlockHeight(): Long =
+        (call("getBlockHeight", JSONArray().put(JSONObject().put("commitment", "confirmed"))) as Number).toLong()
+
     /** Newest-first signatures for [address]. */
     suspend fun getSignaturesForAddress(address: String, limit: Int): List<SignatureInfo> {
         val r = call("getSignaturesForAddress", JSONArray().put(address).put(JSONObject().put("limit", limit))) as JSONArray
@@ -303,10 +347,10 @@ class SolanaRpc(
         }
     }
 
-    /** `getTransaction` with `jsonParsed` and v0 support; null if not found. */
+    /** `getTransaction` with `jsonParsed`, versions up to 1 (in use on mainnet); null if not found. */
     suspend fun getTransactionParsed(signature: String): JSONObject? {
-        val cfg = JSONObject().put("encoding", "jsonParsed").put("maxSupportedTransactionVersion", 0)
-        return call("getTransaction", JSONArray().put(signature).put(cfg)) as? JSONObject
+        val cfg = JSONObject().put("encoding", "jsonParsed").put("maxSupportedTransactionVersion", 1)
+        return call("getTransaction", JSONArray().put(signature).put(cfg), final = true) as? JSONObject
     }
 
     /** Token accounts of [owner] under [programId] (Token or Token-2022), jsonParsed. */
@@ -380,19 +424,6 @@ class SolanaRpc(
         return out
     }
 
-    /** `getInflationRate().validator`: annual inflation paid to stakers, e.g. 0.0395. */
-    suspend fun getInflationValidatorRate(): BigDecimal {
-        val r = call("getInflationRate") as JSONObject
-        return r.get("validator").toString().toBigDecimal()
-    }
-
-    /** `getSupply().value.total` in lamports (without the non-circulating account list). */
-    suspend fun getTotalSupply(): BigDecimal {
-        val cfg = JSONObject().put("excludeNonCirculatingAccountsList", true)
-        val r = call("getSupply", JSONArray().put(cfg)) as JSONObject
-        return r.getJSONObject("value").get("total").toString().toBigDecimal()
-    }
-
     /** Fresh blockhash (commitment `confirmed`) and the last block height at which it is valid. */
     suspend fun getLatestBlockhash(): LatestBlockhash {
         val r = call("getLatestBlockhash", JSONArray().put(JSONObject().put("commitment", "confirmed"))) as JSONObject
@@ -445,24 +476,21 @@ class SolanaRpc(
     }
 }
 
-/** Client-side pacing for the free public endpoint (method -> min ms between calls). */
-val PUBLIC_RPC_PACING_MS: Map<String, Long> = mapOf("getTransaction" to 1_050L)
+/**
+ * Limits of the free public endpoint per IP address, from its `x-ratelimit-method-limit` headers (read 2026-12-24:
+ * 10 `getTransaction` and 5 `getInflationReward` per about 10 s). Bursts of 10 `getTransaction` calls were refused in a
+ * live test, evenly spaced ones were not, so those are spaced.
+ */
+val PUBLIC_RPC_LIMITS: Map<String, RateLimit> = mapOf(
+    "getTransaction" to RateLimit(1, 1_050),
+    "getInflationReward" to RateLimit(5, 10_500),
+)
 
-/** Hands out start times at least [intervalMs] apart; callers suspend until their slot. */
-private class Pacer(private val intervalMs: Long) {
-    private val mutex = Mutex()
-    private var next = 0L
-
-    suspend fun await() {
-        val wait = mutex.withLock {
-            val now = System.currentTimeMillis()
-            val start = maxOf(now, next)
-            next = start + intervalMs
-            start - now
-        }
-        if (wait > 0) delay(wait)
-    }
-}
+/**
+ * Pacers shared by every client of the public endpoint in this process: the limit is per IP address, so the report, the
+ * background check and the unstake flow must not each spend it separately.
+ */
+private val PUBLIC_RPC_PACERS: Map<String, Pacer> by lazy { PUBLIC_RPC_LIMITS.mapValues { (_, l) -> Pacer(l) } }
 
 /** OkHttp client tuned for public Solana RPC (slow `getInflationReward`) and GeckoTerminal. */
 fun recommendedClient(): OkHttpClient = OkHttpClient.Builder()

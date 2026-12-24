@@ -69,12 +69,14 @@ fun EpochCard(
     limitHit: Boolean,
     onToggleWatch: () -> Unit,
     verified: Boolean = false,
+    /** Age of the epoch data (a saved report is older than now). */
+    ageMs: Long = 0,
 ) {
     SectionCard {
         if (verified) {
             Text(stringResource(R.string.watch_verified), style = MaterialTheme.typography.labelLarge, color = Palette.Good)
         }
-        val left = Format.approxDuration(Format.epochRemainingMs(slotIndex, slotsInEpoch, slotTimeMs))
+        val left = Format.approxDuration(Format.epochRemainingMs(slotIndex, slotsInEpoch, slotTimeMs, ageMs))
         Text(
             if (left != null) stringResource(R.string.epoch_card, epoch, left) else stringResource(R.string.epoch_card_unknown, epoch),
             style = MaterialTheme.typography.titleMedium,

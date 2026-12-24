@@ -7,8 +7,8 @@ import app.stakehealth.seeker.core.WatchEntry
 import app.stakehealth.seeker.core.WatchKind
 import app.stakehealth.seeker.core.WatchState
 import app.stakehealth.seeker.data.MemoryWatchStore
-import app.stakehealth.seeker.core.RugReport
-import app.stakehealth.seeker.core.RugVerdict
+import app.stakehealth.seeker.core.CommissionAnalyzer
+import app.stakehealth.seeker.core.CommissionPattern
 import app.stakehealth.seeker.core.StakeAccount
 import app.stakehealth.seeker.core.U64_MAX
 import app.stakehealth.seeker.data.CheckResult
@@ -17,6 +17,9 @@ import app.stakehealth.seeker.data.DEFAULT_RPC_URL
 import app.stakehealth.seeker.data.Report
 import app.stakehealth.seeker.data.ReportError
 import app.stakehealth.seeker.data.ReportSource
+import app.stakehealth.seeker.data.ReportStage
+import app.stakehealth.seeker.data.SavedCheck
+import app.stakehealth.seeker.data.MAINNET_GENESIS_HASH
 import app.stakehealth.seeker.data.RpcError
 import app.stakehealth.seeker.data.StakeEntry
 import app.stakehealth.seeker.data.Step
@@ -50,12 +53,14 @@ class StakeHealthViewModelTest {
     private class FakeSource : ReportSource {
         val queue = ArrayDeque<suspend (String, (Step) -> Unit) -> CheckResult>()
         val calls = mutableListOf<String>()
-        override suspend fun report(wallet: String, onProgress: (Step) -> Unit): Report = error("unused")
-        override suspend fun validator(vote: String, onProgress: (Step) -> Unit): ValidatorReport = error("unused")
-        override suspend fun check(address: String, onProgress: (Step) -> Unit): CheckResult {
+        var saved: SavedCheck? = null
+        var partial: (CheckResult) -> Unit = {}
+        override suspend fun check(address: String, onProgress: (Step) -> Unit, onPartial: (CheckResult) -> Unit): CheckResult {
             calls += address
+            partial = onPartial
             return queue.removeFirst()(address, onProgress)
         }
+        override suspend fun saved(address: String): SavedCheck? = saved
     }
 
     private val store = FakeStore()
@@ -111,7 +116,7 @@ class StakeHealthViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf(Screen.Home, Screen.Validator(VOTE)), st.stack)
         val r = st.report as ReportState.ValidatorReady
-        assertEquals(RugVerdict.SYSTEMATIC, r.validator.validator.rug!!.verdict)
+        assertEquals(PATTERN, r.validator.validator.commission!!.pattern)
         // Refresh keeps the validator on screen and re-checks the same address.
         source.queue += { a, _ -> CheckResult.Vote(validatorReport(a)) }
         vm.refresh()
@@ -202,12 +207,12 @@ class StakeHealthViewModelTest {
         assertEquals(Screen.Settings, st.screen)
         vm.onRpcInputChange("http://insecure.example.com")
         vm.saveRpc()
-        assertTrue(st.rpcInvalid)
+        assertEquals(RpcProblem.INVALID_URL, st.rpcProblem)
         assertEquals(DEFAULT_RPC_URL, store.rpcUrl)
 
         vm.onRpcInputChange("https://rpc.example.com/?api-key=k")
         vm.saveRpc()
-        assertFalse(st.rpcInvalid)
+        assertNull(st.rpcProblem)
         assertTrue(st.rpcSaved)
         assertEquals("https://rpc.example.com/?api-key=k", store.rpcUrl)
         vm.back()
@@ -232,7 +237,7 @@ class StakeHealthViewModelTest {
     @Test fun watchToggleSeedsPersistsAndSchedules() = runTest(dispatcher) {
         val watch = MemoryWatchStore()
         val scheduled = mutableListOf<Boolean>()
-        val vm = StakeHealthViewModel({ source }, store, dispatcher, watch) { scheduled += it }
+        val vm = StakeHealthViewModel({ source }, store, dispatcher, watch, onWatchChanged = { scheduled += it })
         source.queue += { a, _ -> CheckResult.Wallet(report(a)) }
         vm.check(WALLET)
         advanceUntilIdle()
@@ -282,7 +287,7 @@ class StakeHealthViewModelTest {
         vm.toggleWatchValidator(VOTE)
         val e = vm.state.value.watch.entry(VOTE)!!
         assertEquals(WatchKind.VALIDATOR, e.kind)
-        assertEquals(RugVerdict.SYSTEMATIC, e.validators.getValue(VOTE).verdict)
+        assertEquals(PATTERN, e.validators.getValue(VOTE).pattern)
     }
 
     @Test fun walletConnectChecksTheAddressAndErrorsAreShown() = runTest(dispatcher) {
@@ -296,7 +301,71 @@ class StakeHealthViewModelTest {
         assertEquals(listOf(Screen.Home, Screen.Report), st.stack)
     }
 
+    @Test fun savedReportShowsAtOnceAndIsReplacedByTheNewOne() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        source.saved = SavedCheck(CheckResult.Wallet(report(WALLET).copy(epoch = 1107)), 42)
+        source.queue += { a, _ -> gate.await(); CheckResult.Wallet(report(a)) }
+        vm.check(WALLET)
+        runCurrent()
+        val shown = st.report as ReportState.Ready
+        assertEquals(1107L, shown.report.epoch)
+        assertEquals(42L, shown.updatedAtMs)
+        assertTrue(shown.refreshing != null)
+        // An unfinished report does not replace a complete one.
+        source.partial(CheckResult.Wallet(report(WALLET).copy(stage = ReportStage.BASIC)))
+        assertEquals(1107L, (st.report as ReportState.Ready).report.epoch)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        val done = st.report as ReportState.Ready
+        assertEquals(1108L, done.report.epoch)
+        assertNull(done.refreshing)
+    }
+
+    @Test fun offlineKeepsTheSavedReport() = runTest(dispatcher) {
+        source.saved = SavedCheck(CheckResult.Wallet(report(WALLET)), 42)
+        source.queue += { _, _ -> throw RpcError.Network("no network") }
+        vm.check(WALLET)
+        advanceUntilIdle()
+        val r = st.report as ReportState.Ready
+        assertEquals(42L, r.updatedAtMs)
+        assertEquals(Failure.Network("no network"), r.refreshError)
+    }
+
+    @Test fun partialReportFillsUpWithoutMovingTheUser() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        source.queue += { a, p -> p(Step.Rewards); gate.await(); CheckResult.Wallet(report(a)) }
+        vm.check(WALLET)
+        runCurrent()
+        source.partial(CheckResult.Wallet(report(WALLET).copy(stage = ReportStage.BASIC)))
+        val part = st.report as ReportState.Ready
+        assertNull(part.updatedAtMs)
+        assertEquals(listOf(Step.Rewards), part.refreshing!!.steps)
+        vm.openValidator(VOTE)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(Screen.Validator(VOTE), st.screen)
+        assertEquals(ReportStage.FULL, (st.report as ReportState.Ready).report.stage)
+        assertTrue((st.report as ReportState.Ready).updatedAtMs != null)
+    }
+
+    @Test fun customRpcMustServeMainnet() = runTest(dispatcher) {
+        var answer: () -> String = { "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG" } // devnet
+        val vm = StakeHealthViewModel({ source }, store, dispatcher, genesisOf = { answer() })
+        fun save() { vm.onRpcInputChange("https://rpc.example.com"); vm.saveRpc(); dispatcher.scheduler.advanceUntilIdle() }
+        save()
+        assertEquals(RpcProblem.NOT_MAINNET, vm.state.value.rpcProblem)
+        assertEquals(DEFAULT_RPC_URL, store.rpcUrl)
+        answer = { throw RpcError.Network("HTTP 404") }
+        save()
+        assertEquals(RpcProblem.UNREACHABLE, vm.state.value.rpcProblem)
+        answer = { MAINNET_GENESIS_HASH }
+        save()
+        assertTrue(vm.state.value.rpcSaved)
+        assertEquals("https://rpc.example.com", store.rpcUrl)
+    }
+
     private companion object {
+        val PATTERN = CommissionPattern(listOf(1105, 1106, 1107), 10_000, 0, confirmedByPayout = true)
         const val WALLET = "DFqMwGUvGdeAhDdXFntvWKAk7eaupDrKdXimNUeCNryG"
         const val VOTE = "5AC692spnjbegP7ttCXJEzUe8S81sLYsqJd8Ae6Zv1xU"
         const val A3 = "he1iusunGwqrNtafDtLdhsUQDFvo13z9sUa36PauBtk"
@@ -310,7 +379,7 @@ class StakeHealthViewModelTest {
             stakeAccounts = listOf(
                 StakeEntry(
                     StakeAccount("S1", VOTE, 1_000_000_000uL, 1uL, U64_MAX), 1_002_282_880uL,
-                    Health(10, emptyList()), 0, RugReport(emptyList(), RugVerdict.SYSTEMATIC),
+                    Health(10, emptyList()), 0,
                 ),
             ),
             validators = emptyList(), lsts = emptyList(), warnings = emptyList(),
@@ -318,7 +387,9 @@ class StakeHealthViewModelTest {
 
         fun validatorReport(vote: String) = ValidatorReport(
             epoch = 1108, slotIndex = 100, slotsInEpoch = 432_000, absoluteSlot = 478_656_100, slotTimeMs = 400,
-            validator = ValidatorEntry(vote, null, null, emptyList(), RugReport(emptyList(), RugVerdict.SYSTEMATIC)),
+            validator = ValidatorEntry(
+                vote, null, null, CommissionAnalyzer.assess(1108, 0, emptyList(), null, null, PATTERN),
+            ),
             warnings = emptyList(),
         )
     }

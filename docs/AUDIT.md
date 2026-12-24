@@ -1,5 +1,7 @@
 # Stake Health 0.2.1: technical audit
 
+> This audit describes version 0.2.1. What 1.1.0 fixes: [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+
 Russian summary: [AUDIT_RU.md](AUDIT_RU.md). Open defects: [KNOWN_ISSUES.md](KNOWN_ISSUES.md). Commission rules: [COMMISSION_RESEARCH.md](COMMISSION_RESEARCH.md).
 
 Repo `this repository`, branch `stake-health-v2`, commit `16c5aa4`. Audited 2026-12-23. The repo was not modified. All 29 main and 23 test Kotlin files were read.

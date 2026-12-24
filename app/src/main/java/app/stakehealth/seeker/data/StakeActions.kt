@@ -48,12 +48,21 @@ sealed interface Confirmation {
     data object Confirmed : Confirmation
     data class Failed(val err: String) : Confirmation
     data object TimedOut : Confirmation
+
+    /** The blockhash expired before the transaction got into a block: it can no longer be executed. */
+    data object Expired : Confirmation
 }
 
 /** Anything that prepares and tracks the deactivate transaction (the real [StakeActions] or a test fake). */
 interface StakeTxSource {
     suspend fun prepareDeactivate(wallet: String, stakeAccount: String): DeactivatePlan
-    suspend fun awaitConfirmation(signature: String, timeoutMs: Long = 60_000, intervalMs: Long = 2_000): Confirmation
+
+    /** [plan] with the newest blockhash, everything else unchanged. Called while the wallet is already open. */
+    suspend fun withFreshBlockhash(plan: DeactivatePlan): DeactivatePlan
+
+    suspend fun awaitConfirmation(
+        signature: String, lastValidBlockHeight: Long, timeoutMs: Long = 60_000, intervalMs: Long = 2_000,
+    ): Confirmation
 }
 
 /** Builds, simulates and tracks the "Unstake (deactivate)" transaction. Never signs: the wallet does. */
@@ -74,7 +83,7 @@ class StakeActions(private val rpc: SolanaRpc, private val now: () -> Long = Sys
         }
         val balance = raw.lamports
         val ei = rpc.getEpochInfo()
-        val slotMs = runCatching { averageSlotMillis(rpc.getRecentPerformanceSamples(5)) }.getOrNull() ?: DEFAULT_SLOT_MS
+        val slotMs = measuredSlotMs() ?: DEFAULT_SLOT_MS
         val bh = rpc.getLatestBlockhash()
         val message = DeactivateTx.message(wallet, stakeAccount, bh.blockhash)
         val tx = DeactivateTx.unsignedTransaction(message)
@@ -88,17 +97,45 @@ class StakeActions(private val rpc: SolanaRpc, private val now: () -> Long = Sys
         )
     }
 
-    /** Polls `getSignatureStatuses` every [intervalMs] until confirmed/failed or [timeoutMs] passes. */
-    override suspend fun awaitConfirmation(signature: String, timeoutMs: Long, intervalMs: Long): Confirmation {
+    private suspend fun measuredSlotMs(): Long? =
+        try {
+            averageSlotMillis(rpc.getRecentPerformanceSamples(5))
+        } catch (e: RpcError) {
+            null
+        }
+
+    override suspend fun withFreshBlockhash(plan: DeactivatePlan): DeactivatePlan {
+        val bh = rpc.getLatestBlockhash()
+        val message = DeactivateTx.message(plan.wallet, plan.stakeAccount, bh.blockhash)
+        return plan.copy(
+            blockhash = bh.blockhash, lastValidBlockHeight = bh.lastValidBlockHeight,
+            message = message, transaction = DeactivateTx.unsignedTransaction(message),
+        )
+    }
+
+    /**
+     * Polls `getSignatureStatuses` every [intervalMs] until confirmed or failed, [timeoutMs] passes, or the block
+     * height is past [lastValidBlockHeight] (with one more status check after that, so a late success is not missed).
+     */
+    override suspend fun awaitConfirmation(signature: String, lastValidBlockHeight: Long, timeoutMs: Long, intervalMs: Long): Confirmation {
         val end = now() + timeoutMs
         while (true) {
+            // Read before the status: a transaction in the last valid block is then still seen by the status check.
+            val height = try {
+                rpc.getBlockHeight()
+            } catch (e: RpcError) {
+                null
+            }
+            var answered = true
             val s = try {
                 rpc.getSignatureStatus(signature)
             } catch (e: RpcError) {
+                answered = false
                 null
             }
             if (s?.err != null) return Confirmation.Failed(s.err)
             if (s?.confirmed == true) return Confirmation.Confirmed
+            if (answered && s == null && height != null && height > lastValidBlockHeight) return Confirmation.Expired
             if (now() >= end) return Confirmation.TimedOut
             delay(intervalMs)
         }

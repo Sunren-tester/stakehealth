@@ -1,9 +1,7 @@
 package app.stakehealth.seeker.ui
 
 import app.stakehealth.seeker.core.CommissionChange
-import app.stakehealth.seeker.core.RugCycle
-import app.stakehealth.seeker.core.RugReport
-import app.stakehealth.seeker.core.RugVerdict
+import app.stakehealth.seeker.core.CommissionHistory
 import app.stakehealth.seeker.core.SLOTS_PER_EPOCH
 import app.stakehealth.seeker.data.Step
 import org.junit.Assert.assertEquals
@@ -90,19 +88,27 @@ class FormatTest {
         assertEquals(ScoreBand.NOT_EARNING, Format.scoreBand(null))
     }
 
-    @Test fun historyRowsMarkRugPairs() {
+    @Test fun historyRows() {
         val e = SLOTS_PER_EPOCH
-        val c0 = CommissionChange(900 * e + 10, null, 5, "s0")
-        val raise = CommissionChange(901 * e + 431_500, null, 100, "s1")
-        val lower = CommissionChange(902 * e + 200, null, 5, "s2")
-        val rug = RugReport(listOf(RugCycle(raise, lower)), RugVerdict.WARNING)
-        val rows = Format.historyRows(listOf(lower, c0, raise), rug)
-        assertEquals(listOf(900L, 901L, 902L), rows.map { it.epoch })
-        assertEquals(listOf(null, 5, 100), rows.map { it.fromPercent })
-        assertEquals(listOf(null, RugRole.RAISE_BEFORE_BOUNDARY, RugRole.LOWER_AFTER_BOUNDARY), rows.map { it.role })
-        assertEquals(431_500L, rows[1].slotIndex)
-        assertEquals(100, Format.rugPeakPercent(rug, listOf(c0, raise, lower)))
-        assertEquals(5, Format.rugPeakPercent(RugReport(emptyList(), RugVerdict.ACTIVE), listOf(raise, lower)))
+        val changes = listOf(CommissionChange(901 * e + 431_500, null, 10_000, "s1"), CommissionChange(902 * e + 200, null, 550, "s2"))
+        val rows = Format.historyRows(CommissionHistory(changes, 0, 550))
+        assertEquals(listOf(901L, 902L), rows.map { it.epoch })
+        assertEquals(listOf(null, 10_000), rows.map { it.fromBps })
+        assertEquals(431_500L, rows[0].slotIndex)
+    }
+
+    @Test fun basisPoints() {
+        assertEquals(listOf("0%", "5%", "5.5%", "5.99%", "10%", "100%"), listOf(0, 500, 550, 599, 1_000, 10_000).map(Format::bps))
+    }
+
+    @Test fun ageOfData() {
+        assertEquals("just now", Format.ago(59_000))
+        assertEquals("5 min ago", Format.ago(5 * 60_000L))
+        assertEquals("3 h ago", Format.ago(3 * 3_600_000L + 5))
+        assertEquals("2 days ago", Format.ago(50 * 3_600_000L))
+        // A saved report must not count down an epoch that is over.
+        assertEquals(20_000_000L, Format.epochRemainingMs(332_000, 432_000, 210, ageMs = 1_000_000))
+        assertNull(Format.epochRemainingMs(332_000, 432_000, 210, ageMs = 21_000_000))
     }
 
     @Test fun links() {

@@ -113,19 +113,22 @@ fun SettingsScreen(state: UiState, vm: StakeHealthViewModel, modifier: Modifier 
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text(stringResource(R.string.settings_rpc_label)) },
                 singleLine = true,
-                isError = state.rpcInvalid,
+                isError = state.rpcProblem != null,
                 supportingText = when {
-                    state.rpcInvalid -> { { Text(stringResource(R.string.settings_rpc_invalid)) } }
-                    state.rpcSaved -> { { Text(stringResource(R.string.settings_saved)) } }
+                    state.rpcChecking -> R.string.settings_rpc_checking
+                    state.rpcProblem == RpcProblem.INVALID_URL -> R.string.settings_rpc_invalid
+                    state.rpcProblem == RpcProblem.UNREACHABLE -> R.string.settings_rpc_unreachable
+                    state.rpcProblem == RpcProblem.NOT_MAINNET -> R.string.settings_rpc_not_mainnet
+                    state.rpcSaved -> R.string.settings_saved
                     else -> null
-                },
+                }?.let { id -> { Text(stringResource(id)) } },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done, autoCorrectEnabled = false),
                 keyboardActions = KeyboardActions(onDone = { vm.saveRpc() }),
             )
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = vm::saveRpc, modifier = Modifier.weight(1f).heightIn(min = TouchTarget)) {
+                Button(onClick = vm::saveRpc, enabled = !state.rpcChecking, modifier = Modifier.weight(1f).heightIn(min = TouchTarget)) {
                     Text(stringResource(R.string.settings_save))
                 }
                 OutlinedButton(onClick = vm::resetRpc, modifier = Modifier.weight(1f).heightIn(min = TouchTarget)) {

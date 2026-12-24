@@ -11,6 +11,29 @@ Statuses: TODO, IN_PROGRESS, BLOCKED, IMPLEMENTED, VERIFIED, DONE.
 | P0-5 Architecture, roadmap | High | DONE | Proposal | `docs/ARCHITECTURE.md`, `ROADMAP.md`, `DECISIONS.md` | - | Needs owner approval | - |
 | P1-1 Commission rules | Critical | VERIFIED | SIMD text, Agave 4.5.1 source, feature gates, payouts | `docs/COMMISSION_RESEARCH*.md`, `research/` | One raise followed over 7 epochs; 632 validators in epoch 1122 | One clean single-raise case | Check epoch 1124 payouts from epoch 1125 |
 | P1-2 Case study | Critical | VERIFIED | 43 transactions, payouts per epoch | `docs/VALIDATOR_CASE_STUDY.md`, `research/` | Payouts against credits | MEV not included | Use as demo case |
-| P1-3 Reward formula | Critical | VERIFIED | Commission side verified; not in the app | `docs/REWARD_CALCULATION.md` | Same data | Per-stake formula read from source, not yet tested on accounts; MEV open | T-104 |
-| P1-4 Fix algorithms | Critical | TODO | T-101 to T-110 | - | - | - | Owner go-ahead |
-| P1-5 Phase 1.4 tests | Critical | TODO | T-109 | - | - | - | With P1-4 |
+| P1-3 Reward formula | Critical | VERIFIED | In the app since 1.1.0 | `docs/REWARD_CALCULATION.md`, `research/stake_share_check.py` | Commission side on 626 validators; stake side on 36 accounts of 4 validators | Estimate uses today's validator stake; MEV not included | - |
+| T-101 to T-103 Commission model, charged rate, evidence | Critical | VERIFIED | Replaces the rug detector | `core/Commission.kt`, `core/CommissionHistory.kt`, `ui/Texts.kt` | Unit tests; live: known toggler found, charged 100% in 1119-1122, confirmed by payout | History covers 25 transactions of the current withdraw authority | Check epoch 1124 payouts from epoch 1125 |
+| T-104 Rewards | Critical | IMPLEMENTED | Actual, expected, missed, at risk | `core/Rewards.kt`, `ui/ReportScreen.kt` | Unit tests on real payouts | N1 in KNOWN_ISSUES | N1 in V1.2 |
+| T-105 Score caps | High | IMPLEMENTED | Same rules for every validator | `core/CommissionScore.kt` | Unit tests | Weights not tested on the whole network | T-204 |
+| T-106, T-121 RPC limits, partial results | High | VERIFIED | Shared limiter, three stages | `data/Http.kt`, `data/SolanaRpc.kt`, `data/Repository.kt` | Unit tests; live runs without refusals | - | - |
+| T-107 Fresh blockhash | High | IMPLEMENTED | - | `data/StakeActions.kt`, `MainActivity.kt` | Unit tests; live simulation of an unsigned transaction | Signing not tested on a device | Device test |
+| T-108 Texts and README | Critical | DONE | Public README corrected (`1aed744`); README for 1.1.0 in this branch | `README.md`, `strings.xml` | - | Published APK is still 0.2.1 | Owner decides on publishing |
+| T-109 Tests | Critical | DONE | - | `app/src/test` | 199 unit and live tests: 198 passed, 1 skipped (timing only, run separately) | No UI tests | - |
+| T-110 Bouncy Castle 1.87, no test activities | Medium | VERIFIED | - | `app/build.gradle.kts` | Checked in the release APK | - | - |
+| T-120 Cache, updated time, offline | High | VERIFIED | Files instead of Room (D9) | `data/ResponseCache.kt` | Unit tests; saved report in 44-65 ms | - | Device test |
+| T-122 Measurements | High | DONE, owner's RPC open | See below | `LiveSmokeTest.kt` | - | From a server, not a phone | Measure on the Seeker |
+| T-123 RPC network check | Medium | IMPLEMENTED | Genesis hash | `ui/StakeHealthViewModel.kt` | Unit tests | - | - |
+
+## Measurements (T-122)
+
+2026-12-24, epoch 1123, public RPC `api.mainnet-beta.solana.com`, Linux server, empty cache, 11 s pause between runs. Times in ms.
+
+| Stage | Target | Validator, p50 / p95 | Wallet with 3 stake accounts, p50 / p95 | Runs |
+|---|---|---|---|---|
+| Saved report | < 1000 | 44-47 | 44-65 | 2-3 |
+| First information | 3000 | 301 / 500 | 565 / 587 | 10 |
+| Charged commission and rewards | 5000 | 4290 / **7252** | **5345 / 6439** | 10 |
+| Full, with history | 15000 with a suitable RPC | **27971** | **28280** | 1 |
+
+Bold values miss the target. The payout request alone takes the public RPC 3-6 s; the app now sends the most important one
+first. History is bound by the limit of about one `getTransaction` per second. No other RPC was measured.

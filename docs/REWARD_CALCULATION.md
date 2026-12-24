@@ -1,7 +1,8 @@
 # Reward calculation
 
-Status: formula verified on mainnet for epoch 1122 (620 of 626 comparable validators within 1 bp) and on one validator over six epochs. Not yet in
-the app. Checked 2026-12-23.
+Status: implemented in 1.1.0 (`core/Commission.kt`, `core/Rewards.kt`). The commission side matches mainnet in epoch 1122 for
+620 of 626 comparable validators within 1 bp, and one validator over six epochs. The stake side was compared with real
+payouts of a few validators, see below. Checked 2026-12-24.
 
 ## What version 0.2.1 does, and why it is wrong
 
@@ -40,9 +41,25 @@ missed(E)         = max(0, expected(E) - actual(E))
 This is the runtime's own formula: Agave `inflation_rewards/points.rs`, `calculate_alpenglow_points`
 (`earned_credits * stake_amount / total_stake`) and `commission_split_preserve_lamports`.
 
-`reference_bps` is a choice, so the screen has to name it:
-- **the commission displayed when the user could last check it**, for a toggling validator;
-- **the network median**, for the comparison "you could have earned".
+`reference_bps` is a choice, so the screen has to name it. Version 1.1.0 uses **the lowest commission shown during the
+epoch whose start fixed the rate**, and only for a validator with a repeated pattern. In all other cases there is no
+"missed" figure: an ordinary raise is not a loss.
+
+When the charged rate is 90% or less, `gross_stake = actual / (1 - charged)`, which needs no `S(E)`. Above that, the stake
+share is used with the validator's stake of today.
+
+## Check of the stake share against payouts
+
+`research/stake_share_check.py` compares the formula with `getInflationReward` of real stake accounts, epoch 1122:
+
+- With the total taken from the validator's stake accounts as they are today, 3 of 4 validators match within 0.5%.
+- The fourth (`Aaom8eFS...`) is off by -82% that way. The transactions show why: a stake pool moved 31,880 SOL to a new
+  account by a merge in epoch 1123, after the payout. The new account carries activation epoch 1122, so it looks inactive
+  for that epoch, although the stake was earning in the old account.
+- With the stake from `getVoteAccounts`, **which the app uses**, the first three stay within 0.5%. The fourth has a median
+  error of 1.6% and a worst case of -8.8%, for an account whose own stake changed after the epoch.
+
+So the estimate is labelled as an estimate and must not be read to the last digit.
 
 ## What the screen shows
 
@@ -52,18 +69,17 @@ This is the runtime's own formula: Agave `inflation_rewards/points.rs`, `calcula
 | Applied commission | `charged_bps` | Fact |
 | Pending commission | Displayed value when it differs from the charged one, with the epoch it applies from | Fact |
 | Estimated expected rewards | Formula above | Estimate |
-| Estimated missed rewards | Expected - actual, closed epochs only | Estimate, never added to actual losses |
-| Rewards at risk | Next two epochs at the pending rate | Forecast |
+| Estimated missed rewards | Expected - actual, closed epochs only | Estimate, shown apart from actual rewards |
+| Rewards at risk | Per epoch, at the pending or repeated higher rate, from the last known gross reward | Forecast, not a loss |
 
 Missing data is shown as "Unavailable", never as 0.
 
 ## Open points
 
-- `S(E)` for past epochs is not in `getVoteAccounts`. Options: store it each epoch on the phone, or sum the validator's
-  stake accounts. When an account was charged less than 100%, `gross_stake = actual / (1 - charged)` needs no `S(E)`.
+- `S(E)` for past epochs is not in `getVoteAccounts`; today's value is used. Storing it each epoch would be more exact.
 - `getInflationReward` keeps history only on nodes with a long ledger. The public endpoint served epoch 1110. The
   project's own RPC did not have epoch 1121 (its first block was in epoch 1122).
-- The response no longer carries `commission` (always null), so the rule in `core/Health.kt` that depends on it never fires.
+- The response no longer carries `commission` (always null), so the old rule in `core/Health.kt` never fired. It was removed.
 
 ## Other income
 

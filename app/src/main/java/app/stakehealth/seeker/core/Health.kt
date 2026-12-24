@@ -3,15 +3,13 @@ package app.stakehealth.seeker.core
 import java.math.BigInteger
 
 /**
- * Stake health scoring: exact port of Rust `scanner/crates/stakehealth` (`assess`,
- * `superminority`, `median_perf`). Integers only; BigInteger where Rust uses u128.
+ * Stake health scoring, except for commission, which [applyCommission] adds. Integers only; BigInteger where a
+ * product can exceed 64 bits.
  */
 
 /** One validator as seen in `getVoteAccounts`. */
 data class Validator(
     val vote: String,
-    /** Percent, 0..100. */
-    val commission: Int,
     val delinquent: Boolean,
     val activatedStake: ULong,
     /** Credits earned in the last full epoch. */
@@ -33,16 +31,22 @@ sealed class Flag {
     data object UnknownValidator : Flag()
     data object Delinquent : Flag()
     data class LowCredits(val pctOfMedian: ULong) : Flag()
-    data class CommissionRaised(val from: Int, val to: Int) : Flag()
-    data class HighCommission(val pct: Int) : Flag()
     data object NoRewardLastEpoch : Flag()
     data object Superminority : Flag()
 
-    /**
-     * The validator raised commission before an epoch boundary and lowered it right after
-     * ([cycles] times in the read history). Added by [applyRug], never by [assess].
-     */
-    data class CommissionRug(val cycles: Int, val verdict: RugVerdict) : Flag()
+    // Added by [applyCommission], never by [assess].
+
+    /** The rate that applies is at least 50%; [verified] by a payout or the change history, not only displayed. */
+    data class HighCommission(val bps: Int, val verified: Boolean) : Flag()
+
+    /** The displayed commission is above the one last charged. */
+    data class CommissionIncrease(val pending: PendingIncrease) : Flag()
+
+    /** In [epochs] epochs the rate that applied ([highBps]) was above one shown during the epoch (down to [lowBps]). */
+    data class CommissionPattern(val epochs: Int, val highBps: Int, val lowBps: Int) : Flag()
+
+    /** The charged commission could not be checked; only the displayed one is known. */
+    data object CommissionUnverified : Flag()
 }
 
 data class Health(
@@ -110,15 +114,6 @@ fun assess(
             score -= minOf((95L - pct.toLong()) * 2, 40L)
             flags += Flag.LowCredits(pct)
         }
-    }
-    val then = a.lastReward?.commission
-    if (then != null && v.commission > then) {
-        score -= 30
-        flags += Flag.CommissionRaised(then, v.commission)
-    }
-    if (v.commission >= 50) {
-        score -= 30
-        flags += Flag.HighCommission(v.commission)
     }
     // Active for the whole previous epoch, yet nothing was paid for it.
     val fullyActiveLastEpoch = a.activationEpoch + 1uL < epoch

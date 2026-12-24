@@ -1,8 +1,9 @@
 package app.stakehealth.seeker.data
 
 import app.stakehealth.seeker.core.Flag
-import app.stakehealth.seeker.core.RUG_SCORE_CAP
-import app.stakehealth.seeker.core.RugVerdict
+import app.stakehealth.seeker.core.LastReward
+import app.stakehealth.seeker.core.SCORE_CAP_TAKES_ALL
+import app.stakehealth.seeker.core.U64_MAX
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import org.json.JSONArray
@@ -36,30 +37,40 @@ class RepositoryTest {
         assertEquals(3, r.stakeAccounts.size)
         val byVoter = r.stakeAccounts.associateBy { it.account.voter }
         val rugged = byVoter.getValue(World.RUGGER)
-        assertEquals(RugVerdict.SYSTEMATIC, rugged.rug!!.verdict)
-        assertEquals(2, rugged.rug!!.cycleCount)
-        assertEquals(0, rugged.commission)
-        // assess(): paid 0 at 100% -> 80; applyRug(): SYSTEMATIC caps at 10.
-        assertEquals(listOf(Flag.NoRewardLastEpoch, Flag.CommissionRug(2, RugVerdict.SYSTEMATIC)), rugged.health.flags)
-        assertEquals(10, rugged.health.score)
+        // Shows 0%, charged 100% in the last payout, and did so repeatedly.
+        assertEquals(0, rugged.displayedBps)
+        assertEquals(10_000, rugged.commission!!.lastChargedBps)
+        assertEquals((1103L..1108L).toList(), rugged.commission!!.pattern!!.epochs)
+        assertTrue(rugged.commission!!.pattern!!.confirmedByPayout)
+        assertEquals(
+            listOf(Flag.NoRewardLastEpoch, Flag.CommissionPattern(6, 10_000, 0), Flag.HighCommission(10_000, verified = true)),
+            rugged.health.flags,
+        )
+        assertEquals(SCORE_CAP_TAKES_ALL, rugged.health.score)
         assertEquals(12_290_578_802uL, rugged.lamports)
-        assertEquals(100, rugged.account.lastReward!!.commission)
-        // Rewards lost: 2 rug cycles × per-epoch estimate; USD at the CoinGecko price.
-        assertEquals(2, rugged.lost!!.epochs)
-        assertTrue(rugged.lost!!.sol.signum() > 0)
-        assertTrue(rugged.lost!!.sol.multiply(BigDecimal("59.55")).subtract(rugged.lost!!.usd!!).abs() <= BigDecimal("0.01"))
-        assertNull(byVoter.getValue(World.HELIUS).lost)
-        assertEquals(BigDecimal("0.0418"), r.rewardModel!!.validatorRate)
+        assertEquals(LastReward(0uL), rugged.account.lastReward)
+        // Received nothing in the epochs read; the estimate covers the one epoch with enough credits.
+        assertEquals(0L, rugged.rewards!!.actual)
+        assertEquals(1, rugged.rewards!!.missedEpochs)
+        val share = 4_000_000.toBigInteger() * rugged.account.stakeLamports.toString().toBigInteger() / 10_000_000_000_000.toBigInteger()
+        assertEquals(share.toLong(), rugged.rewards!!.missed)
 
-        assertEquals(Pair(100, emptyList<Flag>()), byVoter.getValue(World.HELIUS).let { it.health.score to it.health.flags })
-        assertEquals(RugVerdict.NONE, byVoter.getValue(World.HELIUS).rug!!.verdict)
-        assertEquals(listOf(Flag.Delinquent), byVoter.getValue(World.DELINQ).health.flags)
+        val helius = byVoter.getValue(World.HELIUS)
+        assertEquals(Pair(100, emptyList<Flag>()), helius.let { it.health.score to it.health.flags })
+        assertEquals(500, helius.commission!!.lastChargedBps)
+        assertNull(helius.commission!!.pattern)
+        assertNull(helius.rewards!!.missed)
+        assertEquals(6_000_000L, helius.rewards!!.actual)
+        assertTrue(Flag.Delinquent in byVoter.getValue(World.DELINQ).health.flags)
+        assertEquals(0, byVoter.getValue(World.DELINQ).health.score)
 
         assertEquals(3, r.validators.size)
         val v = r.validators.first { it.vote == World.RUGGER }
         assertEquals(World.RUGGER_WITHDRAWER, v.voteAccount!!.authorizedWithdrawer)
-        assertEquals(listOf(100, 0, 100, 0), v.commissionHistory.map { it.newPercent })
+        assertEquals(listOf(10_000, 0), v.history!!.changes.takeLast(2).map { it.newBps })
+        assertEquals(12, v.history!!.changes.size)
         assertNull(v.error)
+        assertEquals(ReportStage.FULL, r.stage)
 
         // LSTs: JitoSOL classified (1.314 SOL); USDC filtered out before any pools call; zero balance dropped.
         assertEquals(1, r.lsts.size)
@@ -72,9 +83,9 @@ class RepositoryTest {
         assertTrue(chain.httpPaths.none { it.contains("$USDC_MINT/pools") })
         assertTrue(chain.httpPaths.none { it.contains("EmptyMint") })
 
-        // Signatures: 12 served, 4 have transactions; 25 requested.
+        // Signatures: 12 served, 25 requested.
         val sigReq = chain.rpcBodies.first { it.getString("method") == "getSignaturesForAddress" && it.getJSONArray("params").getString(0) == World.RUGGER_WITHDRAWER }
-        assertEquals(RUG_SIGNATURE_LIMIT, sigReq.getJSONArray("params").getJSONObject(1).getInt("limit"))
+        assertEquals(HISTORY_SIGNATURE_LIMIT, sigReq.getJSONArray("params").getJSONObject(1).getInt("limit"))
         assertEquals(12, chain.rpcMethods.count { it == "getTransaction" })
         assertEquals(listOf(TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID).sorted(), chain.rpcBodies.filter { it.getString("method") == "getTokenAccountsByOwner" }.map { it.getJSONArray("params").getJSONObject(1).getString("programId") }.sorted())
     }
@@ -84,8 +95,13 @@ class RepositoryTest {
         val r = repo().report(World.wallet)
         assertFalse(r.rewardsKnown)
         assertTrue(r.stakeAccounts.none { Flag.NoRewardLastEpoch in it.health.flags })
-        assertEquals(RUG_SCORE_CAP, r.stakeAccounts.first { it.account.voter == World.RUGGER }.health.score)
-        assertTrue(r.warnings.single(), r.warnings.single().contains("still being paid"))
+        // The transactions alone still show the pattern, without a payout to confirm it.
+        val rugged = r.stakeAccounts.first { it.account.voter == World.RUGGER }
+        assertEquals(SCORE_CAP_TAKES_ALL, rugged.health.score)
+        assertFalse(rugged.commission!!.pattern!!.confirmedByPayout)
+        assertNull(rugged.rewards!!.actual)
+        assertNull(rugged.rewards!!.missed)
+        assertTrue(r.warnings.toString(), r.warnings.any { it.contains("still being paid") })
         assertTrue(r.stakeAccounts.all { it.account.lastReward == null })
     }
 
@@ -124,8 +140,9 @@ class RepositoryTest {
     @Test fun rateLimitedHistoryKeepsTheRestOfTheReport() = runBlocking {
         chain.rpc["getSignaturesForAddress"] = { MockResponse().setResponseCode(429).setHeader("Retry-After", "0") }
         val r = repo().report(World.wallet)
-        assertTrue(r.stakeAccounts.all { it.rug == null })
-        assertEquals(3, r.validators.count { it.error != null })
+        assertTrue(r.validators.all { it.history == null && it.error != null })
+        // The payouts do not need the history: the charged commission is still known.
+        assertEquals(10_000, r.stakeAccounts.first { it.account.voter == World.RUGGER }.commission!!.lastChargedBps)
         assertEquals(3, r.stakeAccounts.size)
     }
 
@@ -136,16 +153,17 @@ class RepositoryTest {
         val r = repo().report(World.wallet)
         assertEquals(3, r.stakeAccounts.size)
         val rugger = r.validators.single { it.vote == World.RUGGER }
-        assertNull(rugger.rug)
+        assertEquals(emptyList<Any>(), rugger.history!!.changes)
+        assertNull(rugger.commission!!.pattern)
         assertTrue(rugger.error!!, rugger.error!!.contains("429"))
         val v = (repo().check(World.RUGGER) as CheckResult.Vote).validator
-        assertNull(v.validator.rug)
+        assertEquals(10_000, v.validator.commission!!.lastChargedBps)
         assertTrue(v.warnings.toString(), v.warnings.single().contains("429"))
     }
 
     @Test fun progressIsReportedForEachPhase() = runBlocking {
         val steps = java.util.Collections.synchronizedList(mutableListOf<Step>())
-        repo().report(World.wallet) { steps += it }
+        repo().report(World.wallet, onProgress = { steps.add(it) })
         assertEquals(Step.EpochAndValidators, steps.first())
         assertTrue(steps.toString(), Step.StakeAccounts(3) in steps)
         assertTrue(steps.toString(), Step.Rewards in steps)
@@ -170,16 +188,16 @@ class RepositoryTest {
 
     @Test fun checkRoutesAVoteAccountToTheValidatorReport() = runBlocking {
         val steps = java.util.Collections.synchronizedList(mutableListOf<Step>())
-        val r = repo().check(World.RUGGER) { steps += it }
+        val r = repo().check(World.RUGGER, onProgress = { steps.add(it) })
         assertTrue(r.toString(), r is CheckResult.Vote)
         val v = (r as CheckResult.Vote).validator
         assertEquals(World.RUGGER, v.validator.vote)
-        assertEquals(RugVerdict.SYSTEMATIC, v.validator.rug!!.verdict)
-        assertEquals(listOf(100, 0, 100, 0), v.validator.commissionHistory.map { it.newPercent })
+        assertTrue(v.validator.commission!!.pattern!!.confirmedByPayout)
+        assertEquals(12, v.validator.history!!.changes.size)
         assertEquals(World.EPOCH, v.epoch)
         assertEquals(387L, v.slotTimeMs)
-        // No wallet work: no stake, reward or token queries.
-        assertTrue(chain.rpcMethods.none { it == "getProgramAccounts" || it == "getInflationReward" || it == "getTokenAccountsByOwner" })
+        // No wallet work: no stake or token queries.
+        assertTrue(chain.rpcMethods.none { it == "getProgramAccounts" || it == "getTokenAccountsByOwner" })
         assertEquals(Step.ValidatorHistory(1, 1), steps.filterIsInstance<Step.ValidatorHistory>().maxByOrNull { it.done })
     }
 
@@ -203,7 +221,8 @@ class RepositoryTest {
             }
             rpcResult(JSONObject().put("context", JSONObject().put("slot", World.SLOT)).put("value", value))
         }
-        chain.rpc["getMultipleAccounts"] = { p ->
+        chain.rpc["getMultipleAccounts"] = groups@{ p ->
+            if (p.getJSONObject(1).getString("encoding") == "base64") return@groups World.voteAccountsData(p.getJSONArray(0))
             val mints = p.getJSONArray(0)
             val value = JSONArray()
             for (k in 0 until mints.length()) {
@@ -241,6 +260,73 @@ class RepositoryTest {
 
     @Test fun noSeekerHoldings() = runBlocking {
         assertNull(repo().report(World.wallet).seeker)
-        assertFalse(chain.rpcMethods.contains("getMultipleAccounts"))
+        assertTrue(chain.rpcBodies.none { it.getString("method") == "getMultipleAccounts" && it.toString().contains("jsonParsed") })
+    }
+
+    @Test fun oneUnreadableTransactionKeepsTheNewerPart() = runBlocking {
+        val sigs = app.stakehealth.seeker.core.Fixtures.arr("withdrawer_signatures.json")
+        val broken = sigs.getJSONObject(4).getString("signature")
+        chain.rpc["getTransaction"] = { p ->
+            if (p.getString(0) == broken) MockResponse().setResponseCode(429).setHeader("Retry-After", "0") else rpcResult(World.txsBySignature[p.getString(0)])
+        }
+        val v = (repo().check(World.RUGGER) as CheckResult.Vote).validator.validator
+        assertEquals(listOf(10_000, 0, 10_000, 0), v.history!!.changes.map { it.newBps })
+        assertEquals(sigs.getJSONObject(3).getLong("slot"), v.history!!.coveredFromSlot)
+        assertTrue(v.error!!, v.error!!.contains("4 of 12"))
+        // Two epochs are not enough for a pattern; the charged rate is known all the same.
+        assertNull(v.commission!!.pattern)
+        assertEquals(10_000, v.commission!!.effectiveBps)
+    }
+
+    @Test fun stagesArriveInOrderAndOnlyAdd() = runBlocking {
+        val parts = java.util.Collections.synchronizedList(mutableListOf<Report>())
+        val full = repo().report(World.wallet, onPartial = { parts.add(it) })
+        assertEquals(ReportStage.BASIC, parts.first().stage)
+        assertEquals(parts.map { it.stage }.sorted(), parts.map { it.stage })
+        val basic = parts.first()
+        assertEquals(full.stakeAccounts.map { it.account.pubkey }, basic.stakeAccounts.map { it.account.pubkey })
+        // Nothing is claimed about commission or rewards before it was read.
+        assertTrue(basic.stakeAccounts.all { it.commission == null && it.rewards == null && Flag.CommissionUnverified !in it.health.flags })
+        assertEquals(ReportStage.FULL, full.stage)
+    }
+
+    @Test fun validatorsAlreadyLeftAreNotChecked() = runBlocking {
+        val all = JSONArray(World.stakeAccounts.toString())
+        val acc = all.getJSONObject(0).getJSONObject("account")
+        val data = java.util.Base64.getDecoder().decode(acc.getJSONArray("data").getString(0))
+        java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(172, World.EPOCH - 3)
+        acc.put("data", JSONArray().put(java.util.Base64.getEncoder().encodeToString(data)).put("base64"))
+        val normal = chain.rpc.getValue("getProgramAccounts")
+        chain.rpc["getProgramAccounts"] = { p -> if (p.getJSONObject(1).has("dataSlice")) normal(p) else rpcResult(all) }
+        val r = repo().report(World.wallet)
+        assertTrue(r.validators.none { it.vote == World.RUGGER })
+        val left = r.stakeAccounts.first { it.account.voter == World.RUGGER }
+        assertEquals(listOf(Flag.Deactivated), left.health.flags)
+        assertNull(left.commission)
+        assertTrue(r.stakeAccounts.filter { it !== left }.all { it.account.deactivationEpoch == U64_MAX })
+    }
+
+    @Test fun customCollectorIsNotReportedAsZeroPercent() = runBlocking {
+        chain.rpc["getMultipleAccounts"] = { p ->
+            val body = JSONObject(World.voteAccountsData(p.getJSONArray(0)).getBody()!!.readUtf8())
+            val value = body.getJSONObject("result").getJSONArray("value")
+            val keys = p.getJSONArray(0)
+            for (i in 0 until keys.length()) if (keys.getString(i) == World.RUGGER) {
+                val d = java.util.Base64.getDecoder().decode(value.getJSONObject(i).getJSONArray("data").getString(0))
+                d[68] = (d[68] + 1).toByte() // inflation_rewards_collector
+                value.getJSONObject(i).put("data", JSONArray().put(java.util.Base64.getEncoder().encodeToString(d)).put("base64"))
+            }
+            json(body)
+        }
+        val v = (repo().check(World.RUGGER) as CheckResult.Vote).validator.validator
+        assertNull(v.commission!!.lastChargedBps)
+        assertEquals(app.stakehealth.seeker.core.ChargedGap.CUSTOM_COLLECTOR, v.commission!!.gap)
+    }
+
+    @Test fun unexpectedJsonFailsOnlyItsPart() = runBlocking {
+        chain.rpc["getSignaturesForAddress"] = { rpcResult(JSONObject().put("surprise", true)) }
+        val r = repo().report(World.wallet)
+        assertEquals(3, r.stakeAccounts.size)
+        assertTrue(r.validators.all { it.error != null })
     }
 }

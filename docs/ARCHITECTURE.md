@@ -1,23 +1,35 @@
 # Architecture
 
-## Today (0.2.1)
+## Today (1.1.0)
 
-One Gradle module, native Kotlin and Compose, no backend. 24 main source files.
+One Gradle module, native Kotlin and Compose, no backend.
 
 ```
-ui (Compose, one ViewModel) -> data (Repository, SolanaRpc, CoinGecko, WatchData) -> core (pure Kotlin rules)
-watch (WorkManager, hourly) ----^
+ui (Compose, one ViewModel) -> data (Repository, SolanaRpc, CoinGecko, ResponseCache, WatchData) -> core (pure Kotlin rules)
+watch (WorkManager, about hourly) --^
 MainActivity: Mobile Wallet Adapter (connect, sign message, sign and send)
 ```
 
-Sound: clear layers, interfaces that make it testable, 162 passing unit tests, simulation before signing. **No rewrite is
-needed.** Weak: no cache, a 529-line ViewModel, no state after process death, untyped warnings, retries that bypass pacing.
+**A check runs in stages**, each shown as soon as it is ready:
+
+1. *Basic*: epoch, validators, stake accounts.
+2. *Payouts*: the last closed epoch first, then three older ones. This gives the charged commission and the actual rewards.
+3. *Full*: transaction history of the withdraw authority as evidence, tokens and prices.
+
+**Cache.** `ResponseCache` keeps compressed RPC answers (20 MB, oldest removed first). Closed epochs and transactions
+are kept for good and never requested again. Other answers are used only to show the last report when offline.
+
+**Rate limits.** The public RPC allows 10 `getTransaction` and 5 `getInflationReward` calls per window and IP address. One
+limiter per method is shared by all screens and covers retries. A custom RPC has no such limits, and its network is checked
+by genesis hash.
+
+Weak points that remain: a large ViewModel, no state after process death, untyped warnings.
 
 ## Proposed for 2.0
 
 ```
 :sdk      pure Kotlin/JVM. Parsers, commission rules, rewards, score. No Android, no HTTP library.
-:data     RPC client with one shared pacer, price clients, Room database, repositories.
+:data     RPC client with one shared pacer, price clients, database, repositories.
 :app      Compose screens, one ViewModel per screen, navigation with deep links.
 :monitor  WorkManager jobs, alert rules, notifications, alert history.
 :widget   Glance widgets reading only the database.
@@ -26,8 +38,7 @@ needed.** Weak: no cache, a 529-line ViewModel, no state after process death, un
 **Flow.** Screens and widgets read the database only. Refresh jobs write to it. This gives cached data at once, offline
 mode, partial results and an honest "last updated" from one mechanism.
 
-**What makes the main check fast.** The current check reads up to 25 transactions per validator (25 s or more at the
-public limit). The new check needs, per validator:
+**What makes the main check fast** (in place since 1.1.0). The main answer needs, per validator:
 1. the vote account: 64 epochs of gross rewards and the displayed commission, batched with `getMultipleAccounts`;
 2. `getInflationReward` for the vote accounts, 32 per call. Closed epochs never change, so each is fetched once.
 

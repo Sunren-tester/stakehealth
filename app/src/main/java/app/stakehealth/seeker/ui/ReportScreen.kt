@@ -26,18 +26,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.stakehealth.seeker.R
-import app.stakehealth.seeker.core.LostRewards
-import app.stakehealth.seeker.core.RugVerdict
+import app.stakehealth.seeker.core.StakeRewards
 import app.stakehealth.seeker.core.WatchState
 import app.stakehealth.seeker.data.SeekerHoldings
 import app.stakehealth.seeker.data.LstHolding
 import app.stakehealth.seeker.data.Report
+import app.stakehealth.seeker.data.ReportStage
 import app.stakehealth.seeker.data.StakeEntry
+import java.math.BigDecimal
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -127,23 +129,11 @@ private fun ReportContent(
     onUnstake: (StakeEntry) -> Unit,
 ) {
     val r = state.report
+    val ageMs = state.updatedAtMs?.let { System.currentTimeMillis() - it } ?: 0
     LazyColumn(Modifier.fillMaxSize(), contentPadding = ScreenPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        state.refreshing?.let { p ->
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ProgressBar(p)
-                    Text(
-                        p.steps.lastOrNull()?.let { Texts.step(it).resolve() } ?: stringResource(R.string.report_refreshing),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        }
-        state.refreshError?.let { f ->
-            item { Banner(stringResource(R.string.report_refresh_failed, Texts.failure(f).resolve())) }
-        }
-        items(rugBanners(r)) { Banner(it.resolve()) }
-        item { Header(r) }
+        item { StatusLine(state.updatedAtMs, state.refreshing, state.refreshError) }
+        items(banners(r)) { Banner(it.resolve()) }
+        item { Header(r, ageMs) }
         r.seeker?.let { sk -> item { SeekerCard(sk) } }
         if (proof != ProofState.None) item { ProofCard(proof, onSignProof) }
         item {
@@ -151,7 +141,7 @@ private fun ReportContent(
             EpochCard(
                 epoch = r.epoch, slotIndex = r.slotIndex, slotsInEpoch = r.slotsInEpoch, slotTimeMs = r.slotTimeMs,
                 streak = entry?.streak, watched = entry != null, limitHit = watchLimitHit, onToggleWatch = onToggleWatch,
-                verified = entry?.verified == true,
+                verified = entry?.verified == true, ageMs = ageMs,
             )
         }
 
@@ -161,7 +151,7 @@ private fun ReportContent(
         }
         items(sortedStakes(r), key = { it.account.pubkey }) { s ->
             StakeCard(
-                s, onClick = s.account.voter?.let { v -> { onValidator(v) } },
+                s, r, onClick = s.account.voter?.takeIf { v -> r.validators.any { it.vote == v } }?.let { v -> { onValidator(v) } },
                 onUnstake = if (canUnstake(s)) { { onUnstake(s) } } else null,
             )
         }
@@ -185,13 +175,29 @@ private fun ReportContent(
 private fun sortedStakes(r: Report): List<StakeEntry> =
     r.stakeAccounts.sortedWith(compareBy<StakeEntry> { it.health.score ?: Int.MAX_VALUE }.thenByDescending { it.lamports })
 
-/** One banner per validator (the user stakes with) running SYSTEMATIC/ACTIVE rugs. */
-fun rugBanners(r: Report): List<UiText> =
-    r.validators.mapNotNull { v ->
-        val rug = v.rug ?: return@mapNotNull null
-        if (rug.verdict != RugVerdict.SYSTEMATIC && rug.verdict != RugVerdict.ACTIVE) return@mapNotNull null
-        Texts.rugBanner(v.vote, rug, Format.rugPeakPercent(rug, v.commissionHistory))
+/** At most one banner per validator the user stakes with. */
+fun banners(r: Report): List<UiText> = r.validators.mapNotNull { v -> v.commission?.let { Texts.banner(v.vote, it) } }
+
+/** Progress, age of the data, and whether it is a saved report shown because the network did not answer. */
+@Composable
+internal fun StatusLine(updatedAtMs: Long?, refreshing: Progress?, error: Failure?) {
+    val ago = updatedAtMs?.let { Format.ago(System.currentTimeMillis() - it) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (refreshing != null) {
+            ProgressBar(refreshing)
+            val step = refreshing.steps.lastOrNull()?.let { Texts.step(it).resolve() } ?: stringResource(R.string.report_refreshing)
+            Text(
+                if (ago != null) stringResource(R.string.report_saved, ago) else stringResource(R.string.report_loading_more, step),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        } else if (error != null) {
+            Text(stringResource(R.string.report_refresh_failed, Texts.failure(error).resolve()), color = Palette.Bad)
+            if (ago != null) Text(stringResource(R.string.report_offline, ago), style = MaterialTheme.typography.bodyMedium)
+        } else if (ago != null) {
+            Text(stringResource(R.string.report_updated, ago), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+        }
     }
+}
 
 @Composable
 private fun Banner(text: String) {
@@ -203,7 +209,7 @@ private fun Banner(text: String) {
 }
 
 @Composable
-private fun Header(r: Report) {
+private fun Header(r: Report, ageMs: Long) {
     val total = Format.totalLamports(r)
     SectionCard {
         Text(stringResource(R.string.report_total_staked), style = MaterialTheme.typography.labelLarge, color = Palette.Muted)
@@ -215,7 +221,7 @@ private fun Header(r: Report) {
         Spacer(Modifier.padding(top = 4.dp))
         Text(stringResource(R.string.report_epoch, r.epoch), style = MaterialTheme.typography.titleSmall)
         LinearProgressIndicator(progress = { Format.epochProgress(r.slotIndex, r.slotsInEpoch) }, modifier = Modifier.fillMaxWidth())
-        val left = Format.approxDuration(Format.epochRemainingMs(r.slotIndex, r.slotsInEpoch, r.slotTimeMs))
+        val left = Format.approxDuration(Format.epochRemainingMs(r.slotIndex, r.slotsInEpoch, r.slotTimeMs, ageMs))
         Text(
             if (left != null) stringResource(R.string.report_epoch_ends, left) else stringResource(R.string.report_epoch_ends_unknown),
             style = MaterialTheme.typography.bodyMedium,
@@ -227,7 +233,7 @@ private fun Header(r: Report) {
 }
 
 @Composable
-private fun StakeCard(s: StakeEntry, onClick: (() -> Unit)?, onUnstake: (() -> Unit)?) {
+private fun StakeCard(s: StakeEntry, r: Report, onClick: (() -> Unit)?, onUnstake: (() -> Unit)?) {
     SectionCard(onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -239,30 +245,23 @@ private fun StakeCard(s: StakeEntry, onClick: (() -> Unit)?, onUnstake: (() -> U
                     fontFamily = FontFamily.Monospace,
                 )
                 if (s.account.voter != null) {
-                    Text(
-                        s.commission?.let { stringResource(R.string.report_commission, it) } ?: stringResource(R.string.report_commission_unknown),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    Text(Texts.commission(s.displayedBps, s.commission).resolve(), style = MaterialTheme.typography.bodyMedium)
                 }
             }
             Spacer(Modifier.width(12.dp))
             ScoreBadge(s.health.score)
         }
-        if (s.health.flags.isEmpty()) {
+        if (s.health.flags.isEmpty() && r.stage == ReportStage.FULL) {
             Text(stringResource(R.string.report_no_issues), color = Palette.Good, style = MaterialTheme.typography.bodyMedium)
         }
         s.health.flags.forEach { f ->
             Text(
-                "• " + Texts.flag(f).resolve(),
+                "• " + Texts.flag(f, r.epoch).resolve(),
                 color = if (Texts.isSevere(f)) Palette.Bad else MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        s.lost?.let { lost ->
-            Text(lostText(lost), color = Palette.Bad, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(stringResource(R.string.lost_rewards_note), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-            if (lost.usd != null) CoinGeckoAttribution()
-        }
+        s.rewards?.let { RewardsBlock(it, r.solUsd) }
         if (onUnstake != null) {
             OutlinedButton(onClick = onUnstake, modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget)) {
                 Text(stringResource(R.string.unstake_button))
@@ -317,14 +316,34 @@ private fun SeekerCard(s: SeekerHoldings) {
     }
 }
 
+/** What was received (fact), what the hidden rate cost (estimate), what comes next (forecast). */
 @Composable
-private fun lostText(l: LostRewards): String {
-    val sol = Format.amount(l.sol, 6)
-    return when {
-        l.usd == null -> stringResource(R.string.lost_rewards_no_usd, sol, l.epochs)
-        l.epochs == 1 -> stringResource(R.string.lost_rewards_one, sol, Format.usd(l.usd))
-        else -> stringResource(R.string.lost_rewards, sol, Format.usd(l.usd), l.epochs)
+private fun RewardsBlock(w: StakeRewards, solUsd: BigDecimal?) {
+    fun sol(lamports: Long) = Format.amount(Format.lamportsToSol(lamports.toULong()), 6)
+    val actual = w.actual
+    Text(
+        if (actual == null) stringResource(R.string.rewards_unavailable)
+        else pluralStringResource(R.plurals.rewards_received, w.knownEpochs, w.knownEpochs, sol(actual)),
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    w.missed?.let { missed ->
+        val usd = Format.usdValue(missed.toULong(), solUsd)
+        Text(
+            pluralStringResource(R.plurals.rewards_missed, w.missedEpochs, w.missedEpochs, sol(missed)) +
+                (usd?.let { " " + stringResource(R.string.rewards_missed_usd, Format.usd(it)) } ?: ""),
+            style = MaterialTheme.typography.bodyMedium, color = Palette.Bad,
+        )
+        if (usd != null) CoinGeckoAttribution()
     }
+    w.atRisk?.let { k ->
+        val amount = sol(k.lamportsPerEpoch)
+        Text(
+            k.fromEpoch?.let { stringResource(R.string.rewards_at_risk, amount, Format.bps(k.rateBps), it) }
+                ?: stringResource(R.string.rewards_at_risk_pattern, amount, Format.bps(k.rateBps)),
+            style = MaterialTheme.typography.bodyMedium, color = Palette.Fair,
+        )
+    }
+    Text(stringResource(R.string.rewards_note), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
 }
 
 private fun proofWallet(p: ProofState): String? = when (p) {

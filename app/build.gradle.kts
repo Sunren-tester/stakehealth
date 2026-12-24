@@ -24,8 +24,8 @@ android {
         applicationId = "app.stakehealth.seeker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 4
+        versionName = "1.1.0"
     }
 
     signingConfigs {
@@ -59,7 +59,7 @@ android {
         unitTests.all {
             // The live smoke test (LiveSmokeTest) runs only with STAKEHEALTH_LIVE=1; make the env an
             // input so toggling it re-runs the task instead of reporting it up to date.
-            it.inputs.property("stakehealthLive", System.getenv("STAKEHEALTH_LIVE") ?: "")
+            listOf("LIVE", "RUNS", "SKIP_HISTORY").forEach { k -> it.inputs.property("stakehealth$k", System.getenv("STAKEHEALTH_$k") ?: "") }
             it.testLogging { showStandardStreams = true }
         }
     }
@@ -94,9 +94,15 @@ dependencies {
     // Day 5: hourly background check of watched addresses (local notifications, no server).
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     // Mobile Wallet Adapter: authorize, plus two explicit user-initiated signing flows (verify message, deactivate stake).
-    implementation("com.solanamobile:mobile-wallet-adapter-clientlib-ktx:2.0.7")
+    implementation("com.solanamobile:mobile-wallet-adapter-clientlib-ktx:2.0.7") {
+        // The library ships its test dependencies, which add exported test activities to the app.
+        exclude(group = "androidx.test")
+        exclude(group = "androidx.test.ext")
+        exclude(group = "androidx.test.espresso")
+        exclude(group = "junit")
+    }
     // Hackathon: on-device Ed25519 check of the "verify wallet" signature (Ed25519Signer only).
-    implementation("org.bouncycastle:bcprov-jdk18on:1.77")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

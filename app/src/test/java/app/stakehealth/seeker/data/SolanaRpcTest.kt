@@ -117,14 +117,14 @@ class SolanaRpcTest {
         assertEquals(listOf(12, 44, 12, 44), filters)
     }
 
-    @Test fun transactionRequestUsesJsonParsedV0() = runBlocking {
+    @Test fun transactionRequestUsesJsonParsedV1() = runBlocking {
         World.install(chain)
         val sig = World.txsBySignature.keys.first()
         val tx = chain.solanaRpc().getTransactionParsed(sig)!!
         assertEquals(sig, tx.getJSONObject("transaction").getJSONArray("signatures").getString(0))
         val cfg = chain.rpcBodies.last().getJSONArray("params").getJSONObject(1)
         assertEquals("jsonParsed", cfg.getString("encoding"))
-        assertEquals(0, cfg.getInt("maxSupportedTransactionVersion"))
+        assertEquals(1, cfg.getInt("maxSupportedTransactionVersion"))
         assertNull(chain.solanaRpc().getTransactionParsed("missing"))
     }
 
@@ -145,7 +145,7 @@ class SolanaRpcTest {
     @Test fun pacedMethodsAreSpacedOut() = runBlocking {
         chain.rpc["getTransaction"] = { rpcResult(null) }
         chain.rpc["getEpochInfo"] = { rpcResult(JSONObject().put("epoch", 1).put("slotIndex", 2).put("slotsInEpoch", 3).put("absoluteSlot", 4)) }
-        val rpc = SolanaRpc(chain.url("/rpc"), testClient(), retry = FAST_RETRY, methodPacingMs = mapOf("getTransaction" to 100L))
+        val rpc = SolanaRpc(chain.url("/rpc"), testClient(), retry = FAST_RETRY, limits = mapOf("getTransaction" to RateLimit(1, 100)))
         val t0 = System.nanoTime()
         coroutineScope { (1..4).map { i -> async { rpc.getTransactionParsed("S$i") } }.awaitAll() }
         val pacedMs = (System.nanoTime() - t0) / 1_000_000
@@ -153,7 +153,39 @@ class SolanaRpcTest {
         val t1 = System.nanoTime()
         repeat(4) { rpc.getEpochInfo() } // unpaced method
         assertTrue((System.nanoTime() - t1) / 1_000_000 < 300)
-        assertEquals(PUBLIC_RPC_PACING_MS, mapOf("getTransaction" to 1_050L))
+    }
+
+    @Test fun allowedBurstIsUsedAtOnce() = runBlocking {
+        val starts = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        chain.rpc["getTransaction"] = { starts.add(System.nanoTime() / 1_000_000); rpcResult(null) }
+        val rpc = SolanaRpc(chain.url("/rpc"), testClient(), retry = FAST_RETRY, limits = mapOf("getTransaction" to RateLimit(3, 400)))
+        coroutineScope { (1..7).map { i -> async { rpc.getTransactionParsed("S$i") } }.awaitAll() }
+        val t = starts.sorted().map { it - starts.min() }
+        assertTrue("$t", t[2] < 300 && t[3] >= 350 && t[5] < 700 && t[6] >= 750)
+    }
+
+    @Test fun retriesArePacedAndA429HoldsBackTheOthers() = runBlocking {
+        val starts = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        var n = 0
+        chain.rpc["getTransaction"] = {
+            starts += System.nanoTime() / 1_000_000
+            if (synchronized(starts) { n++ } == 0) MockResponse().setResponseCode(429).setHeader("Retry-After", "1") else rpcResult(null)
+        }
+        val rpc = SolanaRpc(
+            chain.url("/rpc"), testClient(), retry = RetryPolicy(maxRetries = 2, baseDelayMs = 1, maxDelayMs = 300),
+            limits = mapOf("getTransaction" to RateLimit(1, 60)),
+        )
+        coroutineScope { (1..3).map { i -> async { rpc.getTransactionParsed("S$i") } }.awaitAll() }
+        assertEquals(4, starts.size)
+        val gaps = starts.sorted().zipWithNext { a, b -> b - a }
+        assertTrue("$gaps", gaps.all { it >= 40 })
+        assertTrue("the pause asked for applies to everyone: $gaps", gaps.any { it >= 200 })
+    }
+
+    @Test fun displayedCommissionIsReadInBasisPoints() = runBlocking {
+        val v = { bps: Any? -> JSONObject().put("votePubkey", "V").put("commission", 6).put("activatedStake", 1).put("epochCredits", JSONArray()).putOpt("inflationRewardsCommissionBps", bps) }
+        chain.rpc["getVoteAccounts"] = { rpcResult(JSONObject().put("current", JSONArray().put(v(599)).put(v(null))).put("delinquent", JSONArray())) }
+        assertEquals(listOf(599, 600), chain.solanaRpc().getVoteAccounts().map { it.commissionBps })
     }
 
     @Test fun averageSlotMillisIgnoresEmptySamples() {

@@ -35,14 +35,22 @@ class GeckoError(message: String, cause: Throwable? = null) : Exception(message,
  * Keyless CoinGecko (simple price) and GeckoTerminal (Solana token pools) client.
  * Public limits are tight (~30 calls/min on GeckoTerminal), so concurrency defaults to 2 and 429 is retried.
  */
-class CoinGecko(
-    client: OkHttpClient,
-    private val coingeckoBase: String = "https://api.coingecko.com/api/v3",
-    private val geckoTerminalBase: String = "https://api.geckoterminal.com/api/v2",
-    maxConcurrency: Int = 2,
-    retry: RetryPolicy = RetryPolicy(),
+class CoinGecko private constructor(
+    private val http: RetryingHttp,
+    private val coingeckoBase: String,
+    private val geckoTerminalBase: String,
+    private val cache: CacheUse?,
 ) {
-    private val http = RetryingHttp(client, maxConcurrency, retry)
+    constructor(
+        client: OkHttpClient,
+        coingeckoBase: String = "https://api.coingecko.com/api/v3",
+        geckoTerminalBase: String = "https://api.geckoterminal.com/api/v2",
+        maxConcurrency: Int = 2,
+        retry: RetryPolicy = RetryPolicy(),
+    ) : this(RetryingHttp(client, maxConcurrency, retry), coingeckoBase, geckoTerminalBase, null)
+
+    /** The same connection and limits, using [cache] for its answers. */
+    fun withCache(cache: CacheUse): CoinGecko = CoinGecko(http, coingeckoBase, geckoTerminalBase, cache)
 
     val requestCount: Int get() = http.requests.get()
     val rateLimitedCount: Int get() = http.rateLimited.get()
@@ -148,6 +156,9 @@ class CoinGecko(
     }
 
     private suspend fun get(url: String): JSONObject {
+        if (cache?.offline == true) {
+            return cache.read(url, final = false)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: throw GeckoError(NOT_CACHED)
+        }
         val text = try {
             http.fetch(Request.Builder().url(url).header("Accept", "application/json").build())
         } catch (e: HttpStatusException) {
@@ -156,7 +167,7 @@ class CoinGecko(
             throw GeckoError(e.message ?: "network error", e)
         }
         return try {
-            JSONObject(text)
+            JSONObject(text).also { cache?.save(url, text, final = false) }
         } catch (e: JSONException) {
             throw GeckoError("response is not JSON")
         }

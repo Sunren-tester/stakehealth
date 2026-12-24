@@ -12,6 +12,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import app.stakehealth.seeker.core.Base58
 import app.stakehealth.seeker.data.CoinGecko
+import app.stakehealth.seeker.data.FileResponseCache
+import app.stakehealth.seeker.data.RetryPolicy
 import app.stakehealth.seeker.data.Repository
 import app.stakehealth.seeker.data.SolanaRpc
 import app.stakehealth.seeker.data.StakeActions
@@ -33,6 +35,7 @@ import com.solana.mobilewalletadapter.clientlib.TransactionParams
 import com.solana.mobilewalletadapter.clientlib.TransactionResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity(), WalletSigner {
     private val vm: StakeHealthViewModel by viewModels {
@@ -41,13 +44,15 @@ class MainActivity : ComponentActivity(), WalletSigner {
                 val client = recommendedClient()
                 // CoinGecko client is shared across checks so its rate-limit accounting persists.
                 val gecko = CoinGecko(client)
+                val cache = FileResponseCache(File(filesDir, "answers"))
                 val store = PrefsSettingsStore(applicationContext)
                 StakeHealthViewModel(
-                    sourceFor = { url -> Repository(SolanaRpc(url, client), gecko) },
+                    sourceFor = { url -> Repository(SolanaRpc(url, client), gecko, cache) },
                     store = store,
                     watch = PrefsWatchStore(applicationContext),
                     onWatchChanged = { any -> WatchScheduler.sync(applicationContext, any) },
                     txFor = { url -> StakeActions(SolanaRpc(url, client)) },
+                    genesisOf = { url -> SolanaRpc(url, client, retry = RetryPolicy(maxRetries = 1)).getGenesisHash() },
                 )
             }
         }
@@ -130,13 +135,14 @@ class MainActivity : ComponentActivity(), WalletSigner {
     }
 
     /**
-     * Signing request 2 of 2: the simulated Stake `Deactivate` transaction shown on the review screen.
+     * Signing request 2 of 2: the simulated Stake `Deactivate` transaction shown on the review screen, with its
+     * blockhash renewed once the wallet has answered `authorize`.
      * Returns the Base58 transaction signature.
      */
-    override suspend fun signAndSend(wallet: String, transaction: ByteArray): String {
+    override suspend fun signAndSend(wallet: String, transaction: suspend () -> ByteArray): String {
         val result = adapter.transact(walletSender) { auth ->
             requireSameAccount(auth.accounts.firstOrNull()?.publicKey ?: auth.publicKey, wallet)
-            val sent = signAndSendTransactions(arrayOf(transaction), TransactionParams(null, "confirmed", null, null, null))
+            val sent = signAndSendTransactions(arrayOf(transaction()), TransactionParams(null, "confirmed", null, null, null))
             val sig = sent.signatures.firstOrNull() ?: error("The wallet returned no transaction signature")
             Base58.encode(sig)
         }

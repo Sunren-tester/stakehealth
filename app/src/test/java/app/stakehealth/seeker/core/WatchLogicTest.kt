@@ -12,51 +12,32 @@ class WatchLogicTest {
     private val epoch = 1108L
 
     private fun slot(e: Long, index: Long) = e * SLOTS_PER_EPOCH + index
-    private fun change(e: Long, index: Long, pct: Int, sig: String = "s$e-$index") = CommissionChange(slot(e, index), null, pct, sig)
-
     /** Clock at [index] of [epoch], 400 ms slots. */
     private fun clock(index: Long, slotMs: Long? = 400) = EpochClock(epoch, index, SLOTS_PER_EPOCH, slot(epoch, index), slotMs)
 
-    private fun old(
-        commission: Int? = 0,
-        delinquent: Boolean? = false,
-        changes: List<CommissionChange> = emptyList(),
-        verdict: RugVerdict? = RugVerdict.NONE,
-    ) = ValidatorWatch(vote, commission, delinquent, "W", "last", slot(epoch, 1_000), changes, null, verdict)
+    private fun old(bps: Int? = 0, delinquent: Boolean? = false, lastEpoch: Long? = epoch, pattern: CommissionPattern? = null) =
+        ValidatorWatch(vote, bps, delinquent, lastEpoch, null, pattern)
 
-    private fun obs(
-        commission: Int? = 0,
-        delinquent: Boolean? = false,
-        newChanges: List<CommissionChange> = emptyList(),
-        historyRead: Boolean = true,
-        lastSlot: Long = slot(epoch, 2_000),
-    ) = Observation(vote, commission, delinquent, "W", newChanges, historyRead, "new", lastSlot)
+    private fun obs(bps: Int? = 0, delinquent: Boolean? = false, payout: EpochPayout? = null) = Observation(vote, bps, delinquent, payout)
 
     private fun run(old: ValidatorWatch?, o: Observation, c: EpochClock): List<Alert> =
-        WatchLogic.decide(wallet, old, WatchLogic.merge(old, o, c), o, c)
+        WatchLogic.decide(wallet, old, WatchLogic.merge(old, o, c), c)
 
     // --- clock ---
 
-    @Test fun clockHoursLeftUsesMeasuredSlotTimeOrDefault() {
-        // 432,000 - 300,000 = 132,000 slots.
-        assertEquals(15L, clock(300_000, 400).hoursLeft) // 14.67 h
-        assertEquals(8L, clock(300_000, 214).hoursLeft) // 7.85 h
-        assertEquals(15L, clock(300_000, null).hoursLeft)
-        assertEquals(0L, clock(SLOTS_PER_EPOCH).hoursLeft)
-    }
-
-    @Test fun secondHalfIsOnlyForTheCurrentEpoch() {
-        val c = clock(300_000)
-        assertTrue(c.isSecondHalfOfCurrentEpoch(slot(epoch, 216_000)))
-        assertFalse(c.isSecondHalfOfCurrentEpoch(slot(epoch, 215_999)))
-        assertFalse(c.isSecondHalfOfCurrentEpoch(slot(epoch - 1, 400_000)))
+    @Test fun hoursUntilTheEndOfAnEpoch() {
+        // 132,000 slots left; a whole epoch is 432,000.
+        assertEquals(15L, clock(300_000, 400).hoursUntilEndOf(epoch)) // 14.67 h
+        assertEquals(8L, clock(300_000, 214).hoursUntilEndOf(epoch)) // 7.85 h
+        assertEquals(34L, clock(300_000, 214).hoursUntilEndOf(epoch + 1)) // 7.85 + 25.68 h
+        assertEquals(7L, clock(300_000, null).hoursUntilEndOf(epoch)) // 200 ms assumed
+        assertEquals(0L, clock(300_000).hoursUntilEndOf(epoch - 1))
     }
 
     // --- baseline / unchanged ---
 
     @Test fun firstSightingIsBaselineOnly() {
-        val o = obs(commission = 100, delinquent = true, newChanges = listOf(change(epoch, 300_000, 100)))
-        assertEquals(emptyList<Alert>(), run(null, o, clock(310_000)))
+        assertEquals(emptyList<Alert>(), run(null, obs(bps = 10_000, delinquent = true), clock(310_000)))
     }
 
     @Test fun nothingChangedNoAlerts() {
@@ -76,87 +57,46 @@ class WatchLogicTest {
 
     // --- commission raises ---
 
-    @Test fun raiseFromVoteAccountsEarlyInEpochIsPlain() {
-        val a = run(old(commission = 5, verdict = null), obs(commission = 7, historyRead = false), clock(50_000)).single()
-        a as Alert.CommissionRaised
-        assertEquals(5, a.from)
-        assertEquals(7, a.to)
-        assertFalse(a.lateInEpoch)
+    @Test fun raiseSaysWhenItCountsAndHowLongToAct() {
+        // Late in the epoch or not: rewards change from epoch + 2 on, unstaking in epoch + 1 is early enough.
+        val a = run(old(bps = 500), obs(bps = 9_000), clock(300_000, 214)).single() as Alert.CommissionRaised
+        assertEquals(listOf(500, 9_000), listOf(a.fromBps, a.toBps))
+        assertEquals(epoch + 2, a.fromEpoch)
+        assertEquals(epoch + 1, a.lastEpochToAct)
+        assertEquals(34L, a.hoursToAct)
+        assertTrue(a.exact)
+        assertEquals("raise:$vote:$epoch:9000", a.key)
     }
 
-    @Test fun raiseFromVoteAccountsLateInEpochIsCalledOut() {
-        val a = run(old(commission = 5, verdict = null), obs(commission = 10, historyRead = false), clock(300_000)).single()
-        a as Alert.CommissionRaised
-        assertTrue(a.lateInEpoch)
-        assertEquals(15L, a.hoursLeft)
+    @Test fun raiseNoticedAfterAnEpochChangeIsNotDatedExactly() {
+        val a = run(old(bps = 500, lastEpoch = epoch - 1), obs(bps = 600), clock(1_000)).single() as Alert.CommissionRaised
+        assertEquals(epoch + 1, a.fromEpoch) // if it was made in the epoch of the last check
+        assertFalse(a.exact)
+        // After a long gap the new rate may already apply to the current epoch, never to a closed one.
+        val b = run(old(bps = 500, lastEpoch = epoch - 9), obs(bps = 600), clock(1_000)).single() as Alert.CommissionRaised
+        assertEquals(epoch, b.fromEpoch)
+        assertEquals(0L, b.hoursToAct)
     }
 
-    @Test fun commissionDropIsNotAnAlert() {
-        assertEquals(emptyList<Alert>(), run(old(commission = 10), obs(commission = 5), clock(300_000)))
-    }
-
-    @Test fun raiseInPreviousEpochTransactionIsNotLate() {
-        // Seen this epoch, but the change happened late in the previous epoch and was not lowered.
-        val prevChange = change(epoch - 1, 420_000, 8)
-        val a = run(old(commission = 5), obs(commission = 8, newChanges = listOf(prevChange)), clock(1_000))
-        val r = a.single() as Alert.CommissionRaised
-        assertEquals(5, r.from)
-        assertEquals(8, r.to)
-        assertFalse(r.lateInEpoch)
-    }
-
-    // --- rug ACTIVE ---
-
-    @Test fun lateRaiseThisEpochBecomesActiveRugAndSupersedesRaise() {
-        val history = listOf(change(epoch - 2, 211_700, 100), change(epoch - 1, 300, 0), change(epoch - 1, 211_700, 100), change(epoch, 200, 0))
-        val o = old(commission = 0, changes = history, verdict = RugVerdict.SYSTEMATIC)
-        val a = run(o, obs(commission = 100, newChanges = listOf(change(epoch, 211_700 + 10_000, 100))), clock(222_000)).single()
-        a as Alert.RugActive
-        assertEquals(100, a.percent)
-        assertEquals(2, a.previousCycles)
-        assertTrue(a.lateInEpoch)
-        assertEquals("rug:$vote:$epoch", a.key)
-    }
-
-    @Test fun firstEverChangeUsesKnownCommissionAsInitial() {
-        // No stored history: the previous commission (0) makes the new 100 a raise -> ACTIVE.
-        val merged = WatchLogic.merge(old(commission = 0), obs(commission = 100, newChanges = listOf(change(epoch, 100_000, 100))), clock(110_000))
-        assertEquals(0, merged.initialPercent)
-        assertEquals(RugVerdict.ACTIVE, merged.verdict)
-    }
-
-    @Test fun alreadyActiveDoesNotRealert() {
-        val h = listOf(change(epoch, 100_000, 100))
-        val o = ValidatorWatch(vote, 100, false, "W", "x", slot(epoch, 100_000), h, 0, RugVerdict.ACTIVE)
-        assertEquals(emptyList<Alert>(), run(o, obs(commission = 100), clock(120_000)))
+    @Test fun dropsUnknownValuesAndKnownPatternsAreNotAlerts() {
+        assertEquals(emptyList<Alert>(), run(old(bps = 1_000), obs(bps = 500), clock(300_000)))
+        assertEquals(emptyList<Alert>(), run(old(bps = null), obs(bps = 500), clock(300_000)))
+        assertEquals(emptyList<Alert>(), run(old(bps = 500), obs(bps = null), clock(300_000)))
+        // Raises every epoch; the report shows it, a daily alert would not help.
+        val p = CommissionPattern(listOf(1105, 1106, 1107), 10_000, 0, true)
+        assertEquals(emptyList<Alert>(), run(old(bps = 0, pattern = p), obs(bps = 10_000), clock(300_000)))
     }
 
     // --- merge ---
 
-    @Test fun unreadHistoryKeepsCursorAndChanges() {
-        val h = listOf(change(epoch, 5, 0))
-        val o = old(changes = h)
-        val m = WatchLogic.merge(o, obs(commission = 3, historyRead = false, lastSlot = slot(epoch, 9_999)), clock(10_000))
-        assertEquals(h, m.changes)
-        assertEquals(o.lastSeenSlot, m.lastSeenSlot)
-        assertEquals("last", m.lastSignature)
-        assertEquals(3, m.commission)
-    }
-
-    @Test fun mergeCapsHistoryAndRemembersDroppedValue() {
-        val many = (0 until WATCH_HISTORY_CAP).map { change(epoch - 1, it * 100L, it % 2) }
-        val m = WatchLogic.merge(old(changes = many), obs(newChanges = listOf(change(epoch, 1, 7), change(epoch, 2, 8))), clock(10))
-        assertEquals(WATCH_HISTORY_CAP, m.changes.size)
-        assertEquals(8, m.changes.last().newPercent)
-        assertEquals(many[1].newPercent, m.initialPercent)
-        assertEquals(slot(epoch, 2_000), m.lastSeenSlot)
-        assertEquals("new", m.lastSignature)
-    }
-
-    @Test fun mergeDoesNotDuplicateChanges() {
-        val c = change(epoch, 5, 9)
-        val m = WatchLogic.merge(old(changes = listOf(c)), obs(newChanges = listOf(c)), clock(10))
-        assertEquals(listOf(c), m.changes)
+    @Test fun mergeKeepsWhatWasNotRead() {
+        val payout = EpochPayout(epoch - 1, 2_000_000, 100_000)
+        val o = old(bps = 500).copy(payout = payout, lastEpoch = epoch - 1)
+        val m = WatchLogic.merge(o, obs(bps = null, delinquent = null), clock(10))
+        assertEquals(500, m.displayedBps)
+        assertEquals(epoch - 1, m.lastEpoch) // the value was last seen then
+        assertEquals(payout, m.payout)
+        assertEquals(epoch, WatchLogic.merge(o, obs(bps = 700), clock(10)).lastEpoch)
     }
 
     // --- step / dedupe / state ---
@@ -171,7 +111,7 @@ class WatchLogicTest {
     @Test fun dedupeDropsSeenAndRepeatedKeys() {
         val d = Alert.Delinquent(wallet, vote, epoch)
         val dOtherWallet = Alert.Delinquent("Wallet2", vote, epoch)
-        val r = Alert.CommissionRaised(wallet, vote, 0, 10, epoch, false, 3)
+        val r = Alert.CommissionRaised(wallet, vote, 0, 1_000, epoch, epoch + 2, true, 30)
         val (fresh, seen) = WatchLogic.dedupe(listOf(d, dOtherWallet, r), listOf(r.key))
         assertEquals(listOf<Alert>(d), fresh)
         assertEquals(listOf(r.key, d.key), seen)

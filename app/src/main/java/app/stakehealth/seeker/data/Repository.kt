@@ -1,19 +1,20 @@
 package app.stakehealth.seeker.data
 
 import app.stakehealth.seeker.core.Base58
-import app.stakehealth.seeker.core.CommissionChange
+import app.stakehealth.seeker.core.ChargedGap
+import app.stakehealth.seeker.core.CommissionAnalyzer
+import app.stakehealth.seeker.core.CommissionAssessment
+import app.stakehealth.seeker.core.CommissionHistory
+import app.stakehealth.seeker.core.EpochPayout
+import app.stakehealth.seeker.core.FIRST_LAMPORT_CREDITS_EPOCH
 import app.stakehealth.seeker.core.Health
-import app.stakehealth.seeker.core.DEFAULT_SLOT_MS
+import app.stakehealth.seeker.core.Rewards
+import app.stakehealth.seeker.core.StakeRewards
+import app.stakehealth.seeker.core.applyCommission
 import app.stakehealth.seeker.core.LastReward
-import app.stakehealth.seeker.core.LostRewards
-import app.stakehealth.seeker.core.RewardModel
-import app.stakehealth.seeker.core.RewardsLost
-import app.stakehealth.seeker.core.RugDetector
-import app.stakehealth.seeker.core.RugReport
 import app.stakehealth.seeker.core.StakeAccount
 import app.stakehealth.seeker.core.VOTE_PROGRAM_ID
 import app.stakehealth.seeker.core.Validator
-import app.stakehealth.seeker.core.applyRug
 import app.stakehealth.seeker.core.VoteAccount
 import app.stakehealth.seeker.core.assess
 import app.stakehealth.seeker.core.medianPerf
@@ -21,10 +22,15 @@ import app.stakehealth.seeker.core.parseCommissionHistory
 import app.stakehealth.seeker.core.parseVoteAccount
 import app.stakehealth.seeker.core.superminority
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import org.json.JSONArray
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
@@ -33,8 +39,14 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Wallets with more stake accounts than this are stake pools or custodians, not people. */
 const val MAX_STAKE_ACCOUNTS = 200
 
-/** Withdrawer signatures read per validator for the commission history. */
-const val RUG_SIGNATURE_LIMIT = 25
+/** Withdraw-authority signatures read per validator for the commission history. */
+const val HISTORY_SIGNATURE_LIMIT = 25
+
+/** Closed epochs whose payouts are read (`getVoteAccounts` returns credits for the last five epochs). */
+const val PAYOUT_EPOCHS = 4
+
+/** With more addresses than this, payouts of the older epochs are read for validators only. */
+const val PAYOUT_FULL_LIMIT = 2 * INFLATION_REWARD_BATCH
 
 /** Reasons [Repository.report] refuses a wallet. */
 sealed class ReportError(message: String) : Exception(message) {
@@ -63,6 +75,18 @@ sealed class Step {
     data object TokenPrices : Step()
 }
 
+/** How much of a report has been read. Later stages only add to earlier ones. */
+enum class ReportStage {
+    /** Accounts, displayed commission and voting state; commission not checked yet. */
+    BASIC,
+
+    /** Plus payouts: rewards received and the commission actually charged. */
+    PAYOUTS,
+
+    /** Plus commission transactions. */
+    FULL,
+}
+
 /** A validator checked directly by its vote account (no wallet involved). */
 data class ValidatorReport(
     val epoch: Long,
@@ -72,6 +96,7 @@ data class ValidatorReport(
     val slotTimeMs: Long?,
     val validator: ValidatorEntry,
     val warnings: List<String>,
+    val stage: ReportStage = ReportStage.FULL,
 )
 
 /** What an address entered on Home turned out to be. */
@@ -80,18 +105,20 @@ sealed interface CheckResult {
     data class Vote(val validator: ValidatorReport) : CheckResult
 }
 
+/** A report rebuilt from answers saved on the phone at [savedAtMs]. */
+data class SavedCheck(val result: CheckResult, val savedAtMs: Long)
+
 /** Anything that builds reports (the real [Repository] or a fake in tests). */
 interface ReportSource {
-    suspend fun report(wallet: String, onProgress: (Step) -> Unit = {}): Report
-
-    /** Validator report for a vote account. */
-    suspend fun validator(vote: String, onProgress: (Step) -> Unit = {}): ValidatorReport
-
     /**
-     * Wallet or vote account? A vote account (owned by the vote program) gets a [CheckResult.Vote];
-     * anything else (including an account that does not exist yet) is treated as a wallet.
+     * Wallet or vote account? A vote account (owned by the vote program) gets a [CheckResult.Vote]; anything else
+     * (including an account that does not exist yet) is treated as a wallet. [onPartial] receives earlier stages of the
+     * same report. Both callbacks may come from any thread.
      */
-    suspend fun check(address: String, onProgress: (Step) -> Unit = {}): CheckResult
+    suspend fun check(address: String, onProgress: (Step) -> Unit = {}, onPartial: (CheckResult) -> Unit = {}): CheckResult
+
+    /** The last completed check of [address], without any network request; null if there is none. */
+    suspend fun saved(address: String): SavedCheck? = null
 }
 
 data class ClusterStats(
@@ -108,12 +135,12 @@ data class StakeEntry(
     /** Total balance of the stake account (delegation + rent reserve + undelegated rewards). */
     val lamports: ULong,
     val health: Health,
-    /** Validator inflation commission, percent, from `getVoteAccounts`; null if unknown/undelegated. */
-    val commission: Int?,
-    /** Rug analysis of the validator; null if not delegated or the history could not be read. */
-    val rug: RugReport?,
-    /** Estimated rewards lost to a commission rug / missing reward (CoinGecko price for USD); null if none. */
-    val lost: LostRewards? = null,
+    /** Commission the validator displays now, basis points; null if unknown or not delegated. */
+    val displayedBps: Int?,
+    /** Commission check of the validator; null if not delegated or not read yet. */
+    val commission: CommissionAssessment? = null,
+    /** Rewards of the last closed epochs; null if the account was not active in them or they are not read yet. */
+    val rewards: StakeRewards? = null,
 )
 
 /** One distinct validator the wallet delegates to. */
@@ -123,10 +150,11 @@ data class ValidatorEntry(
     val info: VoteAccountInfo?,
     /** Decoded on-chain vote account; null if missing or undecodable. */
     val voteAccount: VoteAccount?,
-    /** Commission changes found in the withdrawer's last [RUG_SIGNATURE_LIMIT] signatures, oldest first. */
-    val commissionHistory: List<CommissionChange>,
-    val rug: RugReport?,
-    /** Why the history could not be read, if it could not. */
+    /** What is known about its commission; null while not read yet. */
+    val commission: CommissionAssessment? = null,
+    /** Commission transactions found in the withdraw authority's last [HISTORY_SIGNATURE_LIMIT] signatures. */
+    val history: CommissionHistory? = null,
+    /** Why the history is missing or incomplete, if it is. */
     val error: String? = null,
 )
 
@@ -170,10 +198,9 @@ data class Report(
     val lsts: List<LstHolding>,
     /** Non-fatal problems (a price feed down, a history not readable), human-readable. */
     val warnings: List<String>,
-    /** Inputs of the per-epoch reward estimate (inflation, staked fraction, epoch length); null if unavailable. */
-    val rewardModel: RewardModel? = null,
     /** SKR balance and Seeker Genesis Token; null when the wallet holds neither. */
     val seeker: SeekerHoldings? = null,
+    val stage: ReportStage = ReportStage.FULL,
 )
 
 /** Seeker mint of the SKR token (SPL Token, 6 decimals). */
@@ -232,44 +259,92 @@ object ExitCheck {
     }
 }
 
-/** Builds a [Report] for one wallet from public RPC + CoinGecko/GeckoTerminal. No state, no logging. */
-class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : ReportSource {
+/**
+ * Builds reports from Solana RPC and CoinGecko/GeckoTerminal. No logging. With a [cache], answers are saved on the phone,
+ * final ones (closed epochs, confirmed transactions) are reused, and [saved] rebuilds the last report offline.
+ */
+class Repository(
+    private val rpc: SolanaRpc,
+    private val gecko: CoinGecko,
+    private val cache: ResponseCache? = null,
+    private val now: () -> Long = System::currentTimeMillis,
+) : ReportSource {
 
-    override suspend fun check(address: String, onProgress: (Step) -> Unit): CheckResult {
-        if (Base58.decodeOrNull(address)?.size != 32) throw ReportError.InvalidAddress(address)
-        val owner = rpc.getAccount(address)?.owner
-        return if (owner == VOTE_PROGRAM_ID) {
-            CheckResult.Vote(validator(address, onProgress))
-        } else {
-            CheckResult.Wallet(report(address, onProgress))
+    override suspend fun check(address: String, onProgress: (Step) -> Unit, onPartial: (CheckResult) -> Unit): CheckResult {
+        requireAddress(address)
+        val c = cache ?: return load(address, onProgress, onPartial)
+        val result = using(CacheUse(c, address, offline = false)).load(address, onProgress, onPartial)
+        c.put(address, savedAtKey, now().toString())
+        return result
+    }
+
+    override suspend fun saved(address: String): SavedCheck? {
+        val c = cache ?: return null
+        val at = c.get(address, savedAtKey)?.toLongOrNull() ?: return null
+        return try {
+            SavedCheck(using(CacheUse(c, address, offline = true)).load(address, {}, {}), at)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null // an essential answer was evicted
         }
     }
 
-    override suspend fun validator(vote: String, onProgress: (Step) -> Unit): ValidatorReport = coroutineScope {
-        if (Base58.decodeOrNull(vote)?.size != 32) throw ReportError.InvalidAddress(vote)
-        val warnings = mutableListOf<String>()
+    private val savedAtKey get() = "savedAt|${rpc.cacheId}"
+
+    private fun using(use: CacheUse) = Repository(rpc.withCache(use), gecko.withCache(use))
+
+    private fun requireAddress(a: String) {
+        if (Base58.decodeOrNull(a)?.size != 32) throw ReportError.InvalidAddress(a)
+    }
+
+    private suspend fun load(address: String, onProgress: (Step) -> Unit, onPartial: (CheckResult) -> Unit): CheckResult =
+        if (rpc.getAccount(address)?.owner == VOTE_PROGRAM_ID) {
+            CheckResult.Vote(validator(address, onProgress) { onPartial(CheckResult.Vote(it)) })
+        } else {
+            CheckResult.Wallet(report(address, onProgress) { onPartial(CheckResult.Wallet(it)) })
+        }
+
+    /** Validator report for a vote account. */
+    suspend fun validator(vote: String, onProgress: (Step) -> Unit = {}, onPartial: (ValidatorReport) -> Unit = {}): ValidatorReport = coroutineScope {
+        requireAddress(vote)
+        val warnings = Warnings()
         onProgress(Step.EpochAndValidators)
         val epochD = async { rpc.getEpochInfo() }
         val votesD = async { rpc.getVoteAccounts() }
         val slotMsD = async { soft(warnings, "Slot time") { averageSlotMillis(rpc.getRecentPerformanceSamples(10)) } }
+        val voteDataD = async { voteAccounts(listOf(vote)) }
         val ei = epochD.await()
         val byVote = votesD.await().associateBy { it.votePubkey }
-        val entry = validatorEntries(listOf(vote), byVote, ei.absoluteSlot, onProgress).single()
-        entry.error?.let { synchronized(warnings) { warnings += "Validator ${entry.vote}: $it" } }
-        ValidatorReport(
+        val slotMs = slotMsD.await()
+
+        fun build(stage: ReportStage, entry: ValidatorEntry) = ValidatorReport(
             epoch = ei.epoch, slotIndex = ei.slotIndex, slotsInEpoch = ei.slotsInEpoch, absoluteSlot = ei.absoluteSlot,
-            slotTimeMs = slotMsD.await(), validator = entry,
-            warnings = synchronized(warnings) { warnings.toList() },
+            slotTimeMs = slotMs, validator = entry, warnings = warnings.list(), stage = stage,
         )
+        onPartial(build(ReportStage.BASIC, ValidatorEntry(vote, byVote[vote], null)))
+
+        onProgress(Step.Rewards)
+        val payoutsD = payoutsAsync(listOf(vote), emptyList(), ei.epoch, warnings)
+        val historyD = async { histories(voteDataD.await(), byVote, onProgress) }
+        val voteData = voteDataD.await()
+        payoutsD.latest.await()
+        onPartial(build(ReportStage.PAYOUTS, entry(vote, ei.epoch, byVote, voteData, payoutsD.ready()!!, null)))
+        payoutsD.older.await()
+        val payouts = payoutsD.ready()!!
+        onPartial(build(ReportStage.PAYOUTS, entry(vote, ei.epoch, byVote, voteData, payouts, null)))
+        val full = entry(vote, ei.epoch, byVote, voteData, payouts, historyD.await())
+        full.error?.let { warnings.add("Validator ${full.vote}: $it") }
+        build(ReportStage.FULL, full)
     }
 
     /**
-     * Account scores are [assess] followed by [applyRug] with the validator's rug analysis.
-     * [onProgress] may be called from several coroutines concurrently; keep it cheap and thread-safe.
+     * Report for a wallet. Account scores are [assess] followed by [applyCommission].
+     * [onProgress] and [onPartial] may be called from several coroutines; keep them cheap and thread-safe.
      */
-    override suspend fun report(wallet: String, onProgress: (Step) -> Unit): Report = coroutineScope {
-        if (Base58.decodeOrNull(wallet)?.size != 32) throw ReportError.InvalidAddress(wallet)
-        val warnings = mutableListOf<String>()
+    suspend fun report(wallet: String, onProgress: (Step) -> Unit = {}, onPartial: (Report) -> Unit = {}): Report = coroutineScope {
+        requireAddress(wallet)
+        val warnings = Warnings()
 
         onProgress(Step.EpochAndValidators)
         val epochD = async { rpc.getEpochInfo() }
@@ -283,13 +358,13 @@ class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : Rep
             if (n == 0) emptyList() else rpc.getStakeAccounts(wallet)
         }
         val solUsdD = async { soft(warnings, "SOL price") { gecko.solUsd() } }
-        val inflationD = async { soft(warnings, "Inflation rate") { rpc.getInflationValidatorRate() } }
-        val supplyD = async { soft(warnings, "Total supply") { rpc.getTotalSupply() } }
         val tokensD = async {
             listOf(TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID).map { p ->
-                async { soft(warnings, "token accounts") { rpc.getTokenAccountsByOwner(wallet, p) } ?: emptyList() }
+                async { soft(warnings, "Token accounts") { rpc.getTokenAccountsByOwner(wallet, p) } ?: emptyList() }
             }.awaitAll().flatten()
         }
+        val lstsD = async { lsts(tokensD.await(), solUsdD.await(), warnings) }
+        val seekerD = async { seeker(wallet, tokensD.await(), warnings) }
 
         val stakes = stakesD.await()
         if (stakes.size > MAX_STAKE_ACCOUNTS) throw ReportError.TooManyStakeAccounts(stakes.size)
@@ -301,147 +376,223 @@ class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : Rep
         val supermin = superminority(validators)
         val median = medianPerf(validators)
 
-        // Rewards for the last full epoch; unknown (not zero) while being paid or when pruned.
-        val delegated = stakes.filter { it.account.voter != null }
-        val rewardsD = async {
-            if (delegated.isEmpty()) return@async emptyMap<String, InflationReward?>() to true
-            onProgress(Step.Rewards)
-            try {
-                val r = rpc.getInflationReward(delegated.map { it.account.pubkey }, ei.epoch - 1)
-                delegated.map { it.account.pubkey }.zip(r).toMap() to true
-            } catch (e: RpcError.RewardsPeriodActive) {
-                synchronized(warnings) { warnings += "Rewards for epoch ${ei.epoch - 1} are still being paid; reward check skipped." }
-                emptyMap<String, InflationReward?>() to false
-            } catch (e: RpcError.Pruned) {
-                synchronized(warnings) { warnings += "RPC no longer has rewards for epoch ${ei.epoch - 1}; reward check skipped." }
-                emptyMap<String, InflationReward?>() to false
-            } catch (e: RpcError) {
-                // getInflationReward is slow on public RPC (8-30 s); a timeout must not sink the whole report.
-                synchronized(warnings) { warnings += "Rewards for epoch ${ei.epoch - 1} unavailable (${e.message}); reward check skipped." }
-                emptyMap<String, InflationReward?>() to false
+        // A deactivated account keeps its last validator on chain; that validator no longer concerns the user.
+        val delegated = stakes.map { it.account }.filter { it.voter != null && it.deactivationEpoch >= ei.epoch.toULong() }
+        val votes = delegated.mapNotNull { it.voter }.distinct()
+        val epochs = payoutEpochs(ei.epoch)
+
+        if (votes.isNotEmpty()) onProgress(Step.Rewards)
+        val stakeKeys = delegated.map { it.pubkey }
+        val payoutsD = payoutsAsync(votes, stakeKeys, ei.epoch, warnings)
+        val voteDataD = async { voteAccounts(votes) }
+        val historyD = async {
+            histories(voteDataD.await(), byVote, onProgress).also { h ->
+                votes.forEach { v -> h[v]?.error?.let { warnings.add("Validator $v: $it") } }
             }
         }
-
-        val votes = delegated.mapNotNull { it.account.voter }.distinct()
-        val validatorEntriesD = async { validatorEntries(votes, byVote, ei.absoluteSlot, onProgress) }
-
         onProgress(Step.TokenPrices)
-        val solUsd = solUsdD.await()
-        val lstsD = async { lsts(tokensD.await(), solUsd, warnings) }
-        val seekerD = async { seeker(wallet, tokensD.await(), warnings) }
 
-        val (rewards, rewardsKnown) = rewardsD.await()
-        val vEntries = validatorEntriesD.await()
-        val rugByVote = vEntries.associate { it.vote to it.rug }
-        vEntries.filter { it.error != null }.forEach { synchronized(warnings) { warnings += "Validator ${it.vote}: ${it.error}" } }
-
-        val slotMs = slotMsD.await()
-        val rate = inflationD.await()
-        val supply = supplyD.await()
-        val rewardModel = if (rate != null && supply != null) {
-            RewardModel(
-                validatorRate = rate,
-                totalActivatedStake = voteInfos.fold(BigDecimal.ZERO) { a, v -> a + BigDecimal(v.activatedStake.toString()) },
-                totalSupply = supply,
-                slotsInEpoch = ei.slotsInEpoch,
-                // Inflation is scheduled per nominal 400 ms slot (slots_per_year), not wall-clock time.
-                slotTimeMs = NOMINAL_INFLATION_SLOT_MS,
-            ).takeIf { it.valid }
-        } else {
-            null
-        }
-
-        val entries = stakes.map { s ->
-            val reward = rewards[s.account.pubkey]
-            val acct = s.account.copy(lastReward = reward?.let { LastReward(it.amount, it.commission) })
-            val v = s.account.voter?.let { validatorByVote[it] }
-            val rug = s.account.voter?.let { rugByVote[it] }
-            val health = applyRug(assess(acct, v, median, supermin, ei.epoch.toULong(), rewardsKnown), rug)
-            StakeEntry(
-                account = acct,
-                lamports = s.lamports,
-                health = health,
-                commission = v?.commission,
-                rug = rug,
-                lost = RewardsLost.estimate(acct.stakeLamports, RewardsLost.epochsLost(health, rug), rewardModel, solUsd),
+        /** The report from everything read so far. */
+        fun build(): Report {
+            val payouts = payoutsD.ready().takeIf { voteDataD.ready() != null }
+            val older = payoutsD.older.isCompleted
+            val voteData = voteDataD.ready().orEmpty()
+            val history = historyD.ready()
+            val stage = when {
+                payouts == null -> ReportStage.BASIC
+                history == null || !older || !lstsD.isCompleted || !seekerD.isCompleted || !slotMsD.isCompleted -> ReportStage.PAYOUTS
+                else -> ReportStage.FULL
+            }
+            val entries = votes.map { v ->
+                if (payouts == null) ValidatorEntry(v, byVote[v], null) else entry(v, ei.epoch, byVote, voteData, payouts, history)
+            }
+            val entryByVote = entries.associateBy { it.vote }
+            val rewardsKnown = payouts?.byEpoch?.containsKey(ei.epoch - 1) == true
+            return Report(
+                wallet = wallet, epoch = ei.epoch, slotIndex = ei.slotIndex, slotsInEpoch = ei.slotsInEpoch,
+                absoluteSlot = ei.absoluteSlot, slotTimeMs = slotMsD.ready(),
+                cluster = ClusterStats(validators.size, validators.count { it.delinquent }, supermin.size, median),
+                solUsd = solUsdD.ready(), rewardsKnown = rewardsKnown,
+                stakeAccounts = stakes.map { s ->
+                    val v = s.account.voter
+                    val paid = payouts?.paidTo(s.account.pubkey).orEmpty()
+                    val acct = s.account.copy(lastReward = paid[ei.epoch - 1]?.let { LastReward(it.toULong()) })
+                    val e = v?.let { entryByVote[it] }
+                    val base = assess(acct, v?.let { validatorByVote[it] }, median, supermin, ei.epoch.toULong(), rewardsKnown)
+                    StakeEntry(
+                        account = acct,
+                        lamports = s.lamports,
+                        health = if (payouts == null) base else applyCommission(base, e?.commission),
+                        displayedBps = v?.let { byVote[it]?.commissionBps },
+                        commission = e?.commission,
+                        rewards = payouts?.let {
+                            Rewards.forStake(acct, epochs, paid, e?.commission, e?.history, v?.let { x -> byVote[x]?.activatedStake })
+                        },
+                    )
+                },
+                validators = entries, lsts = lstsD.ready().orEmpty(), seeker = seekerD.ready(),
+                warnings = warnings.list(), stage = stage,
             )
         }
+        // Show each part as soon as it is there; the history can take much longer on a rate-limited endpoint.
+        val order = Any()
+        fun publish() = synchronized(order) { onPartial(build()) }
+        coroutineScope {
+            publish()
+            launch {
+                payoutsD.latest.await()
+                voteDataD.await()
+                publish()
+                payoutsD.older.await()
+                publish()
+            }
+            launch {
+                lstsD.await()
+                seekerD.await()
+                publish()
+            }
+        }
+        historyD.await()
+        slotMsD.await()
+        build()
+    }
 
-        Report(
-            wallet = wallet,
-            epoch = ei.epoch,
-            slotIndex = ei.slotIndex,
-            slotsInEpoch = ei.slotsInEpoch,
-            absoluteSlot = ei.absoluteSlot,
-            slotTimeMs = slotMs,
-            cluster = ClusterStats(validators.size, validators.count { it.delinquent }, supermin.size, median),
-            solUsd = solUsd,
-            rewardsKnown = rewardsKnown,
-            stakeAccounts = entries,
-            validators = vEntries,
-            lsts = lstsD.await(),
-            seeker = seekerD.await(),
-            warnings = synchronized(warnings) { warnings.toList() },
-            rewardModel = rewardModel,
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun <T> Deferred<T>.ready(): T? = if (isCompleted && !isCancelled) getCompleted() else null
+
+    private fun payoutEpochs(current: Long): List<Long> =
+        (1..PAYOUT_EPOCHS).map { current - it }.filter { it >= FIRST_LAMPORT_CREDITS_EPOCH }
+
+    /** Rewards read per closed epoch: address -> lamports paid. An epoch that could not be read is absent. */
+    private class Payouts(val byEpoch: Map<Long, Map<String, Long>>) {
+        fun paidTo(address: String): Map<Long, Long> =
+            byEpoch.mapNotNull { (e, m) -> m[address]?.let { e to it } }.toMap()
+    }
+
+    /** The newest closed epoch and, separately, the older ones: the newest answers the main question first. */
+    private inner class PayoutsRead(val latest: Deferred<Map<Long, Map<String, Long>>>, val older: Deferred<Map<Long, Map<String, Long>>>) {
+        fun ready(): Payouts? = latest.ready()?.let { Payouts(it + older.ready().orEmpty()) }
+    }
+
+    /** Payouts of the last [PAYOUT_EPOCHS] closed epochs, one request per epoch and 32 addresses, in parallel. */
+    private fun CoroutineScope.payoutsAsync(votes: List<String>, stakes: List<String>, epoch: Long, warnings: Warnings): PayoutsRead {
+        val all = votes + stakes
+        val epochs = if (votes.isEmpty()) emptyList() else payoutEpochs(epoch)
+        suspend fun read(e: Long, addresses: List<String>) = runCatchingRpc {
+            addresses.zip(rpc.getInflationReward(addresses, e)).associate { (a, r) -> a to (r?.amount?.toLong() ?: 0L) }
+        }
+        // UNDISPATCHED: its request takes its place in the rate limit before those for the older epochs.
+        val latest = async(start = CoroutineStart.UNDISPATCHED) {
+            val e = epochs.firstOrNull() ?: return@async emptyMap()
+            val r = read(e, all)
+            r.exceptionOrNull()?.let { x ->
+                warnings.add(
+                    when (x) {
+                        is RpcError.RewardsPeriodActive -> "Rewards for epoch $e are still being paid; checked without them."
+                        is RpcError.Pruned -> "The RPC no longer has rewards for epoch $e; checked without them."
+                        else -> "Rewards for epoch $e unavailable (${x.message}); checked without them."
+                    },
+                )
+            }
+            r.getOrNull()?.let { mapOf(e to it) }.orEmpty()
+        }
+        val older = async {
+            val results = epochs.drop(1).map { e -> async { e to read(e, if (all.size <= PAYOUT_FULL_LIMIT) all else votes) } }.awaitAll()
+            results.filter { it.second.isFailure }.takeIf { it.isNotEmpty() }?.let { f ->
+                warnings.add("Rewards for epochs ${f.map { it.first }.sorted().joinToString()} could not be read.")
+            }
+            results.mapNotNull { (e, r) -> r.getOrNull()?.let { e to it } }.toMap()
+        }
+        return PayoutsRead(latest, older)
+    }
+
+    private suspend fun voteAccounts(votes: List<String>): Map<String, Result<VoteAccount>> {
+        if (votes.isEmpty()) return emptyMap()
+        val data = runCatchingRpc { rpc.getAccountsData(votes) }
+        return votes.associateWith { v ->
+            data.mapCatching { m ->
+                m[v]?.let(::parseVoteAccount) ?: throw RpcError.Network("vote account missing or undecodable")
+            }
+        }
+    }
+
+    private class HistoryRead(val history: CommissionHistory?, val error: String?)
+
+    /**
+     * Commission history per validator: the withdraw authority's last [HISTORY_SIGNATURE_LIMIT] signatures, each
+     * successful transaction read. If some cannot be read, the part newer than the first gap is kept.
+     * Validators sharing a withdraw authority share the requests.
+     */
+    private suspend fun histories(
+        voteData: Map<String, Result<VoteAccount>>,
+        byVote: Map<String, VoteAccountInfo>,
+        onProgress: (Step) -> Unit,
+    ): Map<String, HistoryRead> = coroutineScope {
+        if (voteData.isEmpty()) return@coroutineScope emptyMap()
+        val done = AtomicInteger()
+        onProgress(Step.ValidatorHistory(0, voteData.size))
+        val byAuthority = voteData.entries.groupBy({ it.value.getOrNull()?.authorizedWithdrawer }, { it.key })
+        byAuthority.map { (authority, votes) ->
+            async {
+                val read = if (authority == null) null else runCatchingRpc { transactions(authority) }
+                val out = votes.map { vote ->
+                    val account = voteData.getValue(vote)
+                    val txs = read?.getOrNull()
+                    val history = txs?.let {
+                        CommissionHistory(parseCommissionHistory(it.newestFirst, vote), it.coveredFromSlot, account.getOrNull()?.inflationRewardsCommissionBps ?: byVote[vote]?.commissionBps)
+                    }
+                    vote to HistoryRead(history, account.exceptionOrNull()?.message ?: read?.exceptionOrNull()?.message ?: txs?.error)
+                }
+                onProgress(Step.ValidatorHistory(done.addAndGet(votes.size), voteData.size))
+                out
+            }
+        }.awaitAll().flatten().toMap()
+    }
+
+    private class Transactions(val newestFirst: List<JSONObject>, val coveredFromSlot: Long?, val error: String?)
+
+    private suspend fun transactions(authority: String): Transactions = coroutineScope {
+        val all = rpc.getSignaturesForAddress(authority, HISTORY_SIGNATURE_LIMIT)
+        val wanted = all.filterNot { it.failed }
+        val read = wanted.map { s -> async { runCatchingRpc { rpc.getTransactionParsed(s.signature) } } }.awaitAll()
+        val usable = read.takeWhile { it.getOrNull() != null }.map { it.getOrThrow()!! }
+        if (usable.size == wanted.size) return@coroutineScope Transactions(usable, all.lastOrNull()?.slot, null)
+        val reason = read[usable.size].exceptionOrNull()?.message ?: "transaction not found"
+        Transactions(
+            usable, wanted.getOrNull(usable.size - 1)?.slot,
+            "commission history incomplete, ${usable.size} of ${wanted.size} transactions read ($reason)",
         )
     }
 
-    /**
-     * Per validator: decode the vote account for its withdraw authority, read that authority's last
-     * [RUG_SIGNATURE_LIMIT] signatures, fetch each successful transaction and keep the commission changes
-     * of this vote account. Validators sharing a withdrawer share the fetch.
-     */
-    private suspend fun validatorEntries(
-        votes: List<String>,
-        byVote: Map<String, VoteAccountInfo>,
-        currentSlot: Long,
-        onProgress: (Step) -> Unit,
-    ): List<ValidatorEntry> = coroutineScope {
-        if (votes.isEmpty()) return@coroutineScope emptyList()
-        val done = AtomicInteger()
-        fun advance(n: Int) {
-            if (n > 0) onProgress(Step.ValidatorHistory(done.addAndGet(n), votes.size))
+    /** One validator from the parts read so far ([history] null: not read yet). */
+    private fun entry(
+        vote: String, epoch: Long, byVote: Map<String, VoteAccountInfo>, voteData: Map<String, Result<VoteAccount>>,
+        payouts: Payouts, history: Map<String, HistoryRead>?,
+    ): ValidatorEntry {
+        val info = byVote[vote]
+        val account = voteData[vote]?.getOrNull()
+        val read = history?.get(vote)
+        val customCollector = account?.inflationRewardsCollector?.let { it != vote } == true
+        val paid = payouts.paidTo(vote)
+        // Without the decoded account it is unknown who collects the commission, so a payout proves nothing.
+        val epochPayouts = if (account == null || customCollector) emptyList() else {
+            paid.mapNotNull { (e, lamports) -> info?.grossLamports(e)?.let { EpochPayout(e, it, lamports) } }
         }
-        onProgress(Step.ValidatorHistory(0, votes.size))
-        val decoded = votes.map { v ->
-            async { v to runCatchingRpc { rpc.getAccountData(v)?.let(::parseVoteAccount) } }
-        }.awaitAll()
-        // Validators whose vote account could not be read are finished already.
-        advance(decoded.count { it.second.getOrNull() == null })
-
-        val votesPerWithdrawer = decoded.mapNotNull { it.second.getOrNull()?.authorizedWithdrawer }.groupingBy { it }.eachCount()
-        val txsByWithdrawer = votesPerWithdrawer.keys.map { w ->
-            async {
-                val r = runCatchingRpc {
-                    val sigs = rpc.getSignaturesForAddress(w, RUG_SIGNATURE_LIMIT).filterNot { it.failed }
-                    // Own scope: a failed fetch must fail only this history, not cancel the whole report.
-                    val txs = coroutineScope { sigs.map { s -> async { rpc.getTransactionParsed(s.signature) } }.awaitAll() }
-                    JSONArray().also { arr -> txs.filterNotNull().forEach { arr.put(it) } }
-                }
-                advance(votesPerWithdrawer.getValue(w))
-                w to r
-            }
-        }.awaitAll().toMap()
-
-        decoded.map { (vote, va) ->
-            val voteAccount = va.getOrNull()
-            val txs = voteAccount?.let { txsByWithdrawer[it.authorizedWithdrawer] }
-            val error = va.exceptionOrNull()?.message
-                ?: (if (va.isSuccess && voteAccount == null) "vote account missing or undecodable" else null)
-                ?: txs?.exceptionOrNull()?.message
-            val history = txs?.getOrNull()?.let { parseCommissionHistory(it, vote) }
-            ValidatorEntry(
-                vote = vote,
-                info = byVote[vote],
-                voteAccount = voteAccount,
-                commissionHistory = history.orEmpty(),
-                rug = history?.let { RugDetector.analyze(it, currentSlot) },
-                error = error,
-            )
+        val gap = when {
+            customCollector -> ChargedGap.CUSTOM_COLLECTOR
+            account == null || paid.isEmpty() -> ChargedGap.NO_PAYOUT_DATA
+            else -> null
         }
+        return ValidatorEntry(
+            vote = vote, info = info, voteAccount = account,
+            commission = CommissionAnalyzer.assess(
+                epoch, account?.inflationRewardsCommissionBps ?: info?.commissionBps, epochPayouts, gap, read?.history,
+            ),
+            history = read?.history, error = read?.error,
+        )
     }
 
-    private suspend fun lsts(tokens: List<TokenBalance>, solUsd: BigDecimal?, warnings: MutableList<String>): List<LstHolding> {
+    private suspend fun lsts(tokens: List<TokenBalance>, solUsd: BigDecimal?, warnings: Warnings): List<LstHolding> {
         val amounts = tokens.filter { it.rawAmount.signum() > 0 }
             .groupBy { it.mint }
             .mapValues { (_, v) -> v.fold(BigDecimal.ZERO) { s, t -> s + t.uiAmount } }
@@ -453,7 +604,7 @@ class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : Rep
     }
 
     /** SKR balance (priced by CoinGecko) and whether a Seeker Genesis Token (Token-2022 group member) is held. */
-    private suspend fun seeker(wallet: String, tokens: List<TokenBalance>, warnings: MutableList<String>): SeekerHoldings? = coroutineScope {
+    private suspend fun seeker(wallet: String, tokens: List<TokenBalance>, warnings: Warnings): SeekerHoldings? = coroutineScope {
         val staked = soft(warnings, "Staked SKR") { rpc.getSkrStaked(wallet) } ?: BigDecimal.ZERO
         val skr = tokens.filter { it.mint == SKR_MINT }.fold(BigDecimal.ZERO) { a, t -> a + t.uiAmount } + staked
         val nftMints = tokens
@@ -466,13 +617,13 @@ class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : Rep
         if (skr.signum() == 0 && !genesis) null else SeekerHoldings(skr, price, price?.let { skr.multiply(it) }, genesis, staked)
     }
 
-    private suspend fun <T> soft(warnings: MutableList<String>, what: String, f: suspend () -> T): T? =
+    private suspend fun <T> soft(warnings: Warnings, what: String, f: suspend () -> T): T? =
         try {
             f()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            synchronized(warnings) { warnings += "$what unavailable: ${e.message}" }
+            warnings.add("$what unavailable: ${e.message}")
             null
         }
 
@@ -483,11 +634,18 @@ class Repository(private val rpc: SolanaRpc, private val gecko: CoinGecko) : Rep
             throw e
         } catch (e: RpcError) {
             Result.failure(e)
+        } catch (e: RuntimeException) {
+            // JSONException, ClassCastException, bad Base64: the server sent something else than documented.
+            Result.failure(RpcError.Network("unexpected answer from the RPC", e))
         }
+
+    /** Non-fatal problems collected from parallel coroutines. */
+    private class Warnings {
+        private val items = mutableListOf<String>()
+        fun add(s: String) = synchronized(items) { items += s }
+        fun list(): List<String> = synchronized(items) { items.toList() }
+    }
 }
 
 /** Token-2022 NFTs checked for Seeker Genesis Token membership (getMultipleAccounts batches of 100). */
 private const val MAX_GENESIS_CANDIDATES = 300
-
-/** Solana's inflation schedule counts a year as slots at a nominal 400 ms. */
-private const val NOMINAL_INFLATION_SLOT_MS = 400L
