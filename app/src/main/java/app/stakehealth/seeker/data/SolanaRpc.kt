@@ -451,7 +451,7 @@ class SolanaRpc private constructor(
 
     /** Status of [signature]: null while unknown to the node. */
     suspend fun getSignatureStatus(signature: String): SignatureStatus? {
-        val params = JSONArray().put(JSONArray().put(signature)).put(JSONObject().put("searchTransactionHistory", false))
+        val params = JSONArray().put(JSONArray().put(signature)).put(JSONObject().put("searchTransactionHistory", true))
         val r = call("getSignatureStatuses", params) as JSONObject
         val s = r.optJSONArray("value")?.optJSONObject(0) ?: return null
         return SignatureStatus(

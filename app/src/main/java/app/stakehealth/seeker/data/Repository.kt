@@ -11,6 +11,7 @@ import app.stakehealth.seeker.core.Health
 import app.stakehealth.seeker.core.Rewards
 import app.stakehealth.seeker.core.StakeRewards
 import app.stakehealth.seeker.core.applyCommission
+import app.stakehealth.seeker.core.epochOf
 import app.stakehealth.seeker.core.LastReward
 import app.stakehealth.seeker.core.StakeAccount
 import app.stakehealth.seeker.core.VOTE_PROGRAM_ID
@@ -41,6 +42,10 @@ const val MAX_STAKE_ACCOUNTS = 200
 
 /** Withdraw-authority signatures read per validator for the commission history. */
 const val HISTORY_SIGNATURE_LIMIT = 25
+
+/** To date an account that was paid nothing: transactions read per account, and accounts per report. */
+const val AGE_SIGNATURE_LIMIT = 100
+const val AGE_ACCOUNT_LIMIT = 10
 
 /** Closed epochs whose payouts are read (`getVoteAccounts` returns credits for the last five epochs). */
 const val PAYOUT_EPOCHS = 4
@@ -390,6 +395,10 @@ class Repository(
                 votes.forEach { v -> h[v]?.error?.let { warnings.add("Validator $v: $it") } }
             }
         }
+        val agesD = async {
+            val p = Payouts(payoutsD.latest.await() + payoutsD.older.await())
+            accountAges(delegated.filter { a -> p.paidTo(a.pubkey).any { (e, paid) -> paid == 0L && Rewards.wasActive(a, e) } }.map { it.pubkey })
+        }
         onProgress(Step.TokenPrices)
 
         /** The report from everything read so far. */
@@ -398,9 +407,10 @@ class Repository(
             val older = payoutsD.older.isCompleted
             val voteData = voteDataD.ready().orEmpty()
             val history = historyD.ready()
+            val ages = agesD.ready()
             val stage = when {
                 payouts == null -> ReportStage.BASIC
-                history == null || !older || !lstsD.isCompleted || !seekerD.isCompleted || !slotMsD.isCompleted -> ReportStage.PAYOUTS
+                history == null || !older || ages == null || !lstsD.isCompleted || !seekerD.isCompleted || !slotMsD.isCompleted -> ReportStage.PAYOUTS
                 else -> ReportStage.FULL
             }
             val entries = votes.map { v ->
@@ -416,9 +426,11 @@ class Repository(
                 stakeAccounts = stakes.map { s ->
                     val v = s.account.voter
                     val paid = payouts?.paidTo(s.account.pubkey).orEmpty()
-                    val acct = s.account.copy(lastReward = paid[ei.epoch - 1]?.let { LastReward(it.toULong()) })
+                    val acct = s.account.copy(lastReward = paid[ei.epoch - 1]?.let { LastReward(it.toULong()) }, createdEpoch = ages?.get(s.account.pubkey)?.createdEpoch)
+                    // Nothing paid: before saying so, find out whether the account existed at that time.
+                    val ageOpen = paid.any { (_, l) -> l == 0L } && (if (ages == null) true else ages[s.account.pubkey]?.failed == true)
                     val e = v?.let { entryByVote[it] }
-                    val base = assess(acct, v?.let { validatorByVote[it] }, median, supermin, ei.epoch.toULong(), rewardsKnown)
+                    val base = assess(acct, v?.let { validatorByVote[it] }, median, supermin, ei.epoch.toULong(), rewardsKnown && !ageOpen)
                     StakeEntry(
                         account = acct,
                         lamports = s.lamports,
@@ -445,6 +457,8 @@ class Repository(
                 publish()
                 payoutsD.older.await()
                 publish()
+                agesD.await()
+                publish()
             }
             launch {
                 lstsD.await()
@@ -453,12 +467,31 @@ class Repository(
             }
         }
         historyD.await()
+        agesD.await()
         slotMsD.await()
         build()
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun <T> Deferred<T>.ready(): T? = if (isCompleted && !isCancelled) getCompleted() else null
+
+    /** When an account appeared; [failed]: it could not be read. Both unset: older than its last [AGE_SIGNATURE_LIMIT] transactions. */
+    private data class Age(val createdEpoch: Long? = null, val failed: Boolean = false)
+
+    /** One request per account. Only for accounts that were paid nothing, so usually for none. */
+    private suspend fun accountAges(accounts: List<String>): Map<String, Age> = coroutineScope {
+        accounts.mapIndexed { i, a ->
+            async {
+                a to if (i >= AGE_ACCOUNT_LIMIT) Age(failed = true) else {
+                    runCatchingRpc { rpc.getSignaturesForAddress(a, AGE_SIGNATURE_LIMIT) }.fold(
+                        // A shorter list than asked for reaches back to the first transaction.
+                        onSuccess = { l -> Age(createdEpoch = l.takeIf { it.isNotEmpty() && it.size < AGE_SIGNATURE_LIMIT }?.minOf { epochOf(it.slot) }) },
+                        onFailure = { Age(failed = true) },
+                    )
+                }
+            }
+        }.awaitAll().toMap()
+    }
 
     private fun payoutEpochs(current: Long): List<Long> =
         (1..PAYOUT_EPOCHS).map { current - it }.filter { it >= FIRST_LAMPORT_CREDITS_EPOCH }

@@ -8,12 +8,15 @@ Mobile Apps with CoinGecko Data" hackathon (Superteam Earn).
 
 **Demo video (Seeker, mainnet):** https://youtube.com/shorts/2uPSAvL8y2E
 
-**This branch is 1.1.0, in development.** Test build, not yet tried on a physical Seeker:
+**This branch is in development** (code: 1.2.0). Test build of 1.1.0:
 [apk/stake-health-1.1.0-test.apk](apk/stake-health-1.1.0-test.apk) (SHA-256
 `f4c03b05147c8970ecc6cbc27caea3cbbcb6429f8aa7fcda95daf1298ef4e791`). The
 current release is [0.2.1](apk/stake-health-0.2.1.apk) (SHA-256
 `e51507cb5afbcafe62de1b5b6cfc78854f510949aa6f362be449d02e3ad235c0`). It has [known errors](#errors-in-021-fixed-in-110).
 The demo video shows 0.1.0.
+
+**Who makes it:** Stake Health is made by the operator of the SUNREN validator. SUNREN is scored by the same public rules as
+everyone else.
 
 Package `app.stakehealth.seeker`. No keys in the app, no backend. The wallet signs
 only in two flows the user starts, and the app shows exactly what will be signed before each.
@@ -92,7 +95,8 @@ Stake Health compares what was charged with what is shown.
 - **LST exit check.** For LSTs in the wallet: price in SOL, USD value, top pool and an *estimated* exit price impact.
 - **Watch list (up to 5 addresses).** A background check, about hourly, posts local notifications when a validator goes
   offline or its commission rises. The alert says from which epoch the new rate applies and the last epoch in which
-  unstaking still avoids it. Alerts are deduplicated per validator, epoch and kind.
+  unstaking still avoids it. Alerts are deduplicated per validator, epoch and kind. The Alerts screen shows when the last
+  complete check ran, keeps a history, and has a minimum raise size, quiet hours and a test notification (1.2.0).
 - **Works with partial data.** Results appear in stages, closed epochs are cached on the phone, and the last report opens
   without a network, marked with its time. Missing data is shown as unavailable, never as 0.
 - **Epoch card and healthy streak.** "Epoch N, ends in ~X h", plus a counter of consecutive epochs in which every

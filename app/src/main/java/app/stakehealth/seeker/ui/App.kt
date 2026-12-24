@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
@@ -49,6 +50,7 @@ fun StakeHealthApp(vm: StakeHealthViewModel, onConnectWallet: () -> Unit = {}, s
         }
         is Screen.Validator -> stringResource(R.string.validator_title)
         Screen.Settings -> stringResource(R.string.settings_title)
+        Screen.Alerts -> stringResource(R.string.alerts_title)
         is Screen.Unstake -> stringResource(R.string.unstake_button)
     }
 
@@ -69,6 +71,9 @@ fun StakeHealthApp(vm: StakeHealthViewModel, onConnectWallet: () -> Unit = {}, s
                     if (canRefresh) {
                         IconButton(onClick = vm::refresh) { Icon(Icons.Filled.Refresh, stringResource(R.string.action_refresh)) }
                     }
+                    if (screen != Screen.Alerts) {
+                        IconButton(onClick = vm::openAlerts) { Icon(Icons.Filled.Notifications, stringResource(R.string.alerts_title)) }
+                    }
                     if (screen != Screen.Settings) {
                         IconButton(onClick = vm::openSettings) { Icon(Icons.Filled.Settings, stringResource(R.string.action_settings)) }
                     }
@@ -82,6 +87,7 @@ fun StakeHealthApp(vm: StakeHealthViewModel, onConnectWallet: () -> Unit = {}, s
             Screen.Report -> ReportScreen(state.report, vm, m, state.watch, state.watchLimitHit, state.proof, signer)
             is Screen.Validator -> ValidatorScreen(state.report, screen.vote, vm, m, state.watch, state.watchLimitHit)
             Screen.Settings -> SettingsScreen(state, vm, m)
+            Screen.Alerts -> AlertsScreen(state.watch, vm, m)
             is Screen.Unstake -> UnstakeScreen(
                 state.unstake,
                 onConfirm = { signer?.let(vm::confirmUnstake) },

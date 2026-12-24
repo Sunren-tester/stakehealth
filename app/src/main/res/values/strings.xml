@@ -257,4 +257,36 @@
     <string name="error_rate_limited">The RPC server is rate-limiting requests. Wait a minute and retry, or set a private RPC in Settings.</string>
     <string name="error_network">Could not reach the network. Check your connection and retry.</string>
     <string name="error_network_detail">Could not reach the network (%1$s). Check your connection and retry.</string>
+    <!-- Alerts screen -->
+    <string name="alerts_title">Alerts</string>
+    <string name="alerts_check_ok">Last complete check: %1$s</string>
+    <string name="alerts_check_failed">Last try %1$s did not succeed</string>
+    <string name="alerts_check_waiting">The first background check has not run yet</string>
+    <string name="alerts_check_nothing">No address is being watched. Open a report and turn on \"Watch\".</string>
+    <string name="alerts_check_late_help">Checks are delayed. Android may be holding them back to save battery, or there was no network. In the system settings of this app, allow background use.</string>
+    <string name="alerts_open_settings">Turn on notifications</string>
+    <string name="alerts_test">Send a test notification</string>
+    <string name="alerts_test_sent">Sent. If you do not see it, check Do Not Disturb.</string>
+    <string name="alert_test_title">Test notification</string>
+    <string name="alert_test_body">Alerts from Stake Health reach this phone.</string>
+    <string name="alerts_raise_title">Notify about commission raises</string>
+    <string name="alerts_raise_any">Every raise</string>
+    <string name="alerts_raise_from">%1$d points or more</string>
+    <string name="alerts_raise_note">Several small raises in a row are added up. Smaller ones still appear in the list below.</string>
+    <string name="alerts_offline">Notify when a validator goes offline</string>
+    <string name="alerts_quiet">Quiet hours, %1$d:00 to %2$d:00</string>
+    <string name="alerts_quiet_note">Alerts wait until morning, unless the last chance to avoid a raise would pass during the night.</string>
+    <string name="alerts_history">Recent alerts</string>
+    <string name="alerts_none">Nothing found so far.</string>
+    <string name="alerts_found">Found %1$s</string>
+    <string name="delivery_pending">Not shown as a notification yet: notifications are off, or it is a quiet hour.</string>
+    <string name="delivery_muted">Not shown as a notification because of your settings.</string>
+    <string name="delivery_expired">Could not be shown as a notification in time.</string>
+
+    <!-- The app was stopped while the wallet was open -->
+    <string name="interrupted_title">Unstaking: result unknown</string>
+    <string name="interrupted_body">The app was closed while your wallet was open for stake account %1$s. Check the account before you try again.</string>
+    <string name="interrupted_check">Check my wallet</string>
+    <string name="interrupted_dismiss">Dismiss</string>
+    <string name="settings_disclosure">Stake Health is made by the operator of the SUNREN validator. SUNREN is scored by the same public rules as everyone else.</string>
 </resources>

@@ -38,7 +38,7 @@ fun WatchToggle(label: String, watched: Boolean, limitHit: Boolean, onToggle: ()
     var permissionAnswers by remember { mutableIntStateOf(0) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permissionAnswers++ }
     val toggle = {
-        if (!watched && Build.VERSION.SDK_INT >= 33 && !Notifier.canPost(ctx)) {
+        if (!watched && Notifier.needsPermission(ctx) && Build.VERSION.SDK_INT >= 33) {
             launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         onToggle()

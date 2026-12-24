@@ -1,6 +1,10 @@
 package app.stakehealth.seeker.data
 
 import app.stakehealth.seeker.core.Alert
+import app.stakehealth.seeker.core.AlertRecord
+import app.stakehealth.seeker.core.AlertSettings
+import app.stakehealth.seeker.core.CheckStatus
+import app.stakehealth.seeker.core.Delivery
 import app.stakehealth.seeker.core.CommissionHistory
 import app.stakehealth.seeker.core.CommissionPattern
 import app.stakehealth.seeker.core.EpochPayout
@@ -40,6 +44,20 @@ class WatchDataTest {
             seenAlerts = listOf("rug:V1:1108", "delinquent:V2:1107"),
         )
         assertEquals(s, WatchCodec.decode(WatchCodec.encode(s)))
+    }
+
+    @Test fun alertsSettingsAndCheckTimesSurvive() {
+        val s = WatchState(
+            alerts = listOf(
+                AlertRecord(Alert.Delinquent("A", "V", 1123), 5, Delivery.POSTED),
+                AlertRecord(Alert.CommissionRaised("A", "V", 0, 599, 1123, 1125, false, 12), 6),
+            ),
+            settings = AlertSettings(500, offline = false, quietFrom = 22, quietTo = 8),
+            check = CheckStatus(lastTryMs = 9, lastOkMs = 7),
+        )
+        assertEquals(s, WatchCodec.decode(WatchCodec.encode(s)))
+        // An alert of an unknown kind is dropped, the rest stays.
+        assertEquals(1, WatchCodec.decode(WatchCodec.encode(s).replace("\"kind\":\"offline\"", "\"kind\":\"later\"")).alerts.size)
     }
 
     @Test fun corruptOrMissingPrefsGiveEmptyState() {

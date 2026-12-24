@@ -70,8 +70,12 @@ data class WatchEntry(
 
 data class WatchState(
     val entries: List<WatchEntry> = emptyList(),
-    /** Keys of alerts already posted (newest last), see [Alert.key]. */
+    /** Keys of alerts already found (newest last), see [Alert.key]. */
     val seenAlerts: List<String> = emptyList(),
+    /** Alerts found, oldest first, with what became of them. */
+    val alerts: List<AlertRecord> = emptyList(),
+    val settings: AlertSettings = AlertSettings(),
+    val check: CheckStatus = CheckStatus(),
 ) {
     val addresses: List<String> get() = entries.map { it.address }
     fun entry(address: String): WatchEntry? = entries.firstOrNull { it.address == address }
@@ -177,7 +181,7 @@ object WatchLogic {
      */
     fun applyRun(current: WatchState, result: WatchState): WatchState {
         val byAddress = result.entries.associateBy { it.address }
-        return WatchState(
+        return current.copy(
             entries = current.entries.map { e ->
                 val r = byAddress[e.address]
                 if (r == null || r.kind != e.kind) e else e.copy(validators = r.validators, streak = r.streak)

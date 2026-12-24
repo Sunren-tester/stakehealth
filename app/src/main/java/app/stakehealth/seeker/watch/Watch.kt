@@ -21,8 +21,11 @@ import androidx.work.WorkerParameters
 import app.stakehealth.seeker.MainActivity
 import app.stakehealth.seeker.R
 import app.stakehealth.seeker.core.Alert
+import app.stakehealth.seeker.core.AlertPolicy
+import app.stakehealth.seeker.core.CheckStatus
 import app.stakehealth.seeker.core.WatchLogic
 import app.stakehealth.seeker.core.WatchState
+import app.stakehealth.seeker.core.after
 import app.stakehealth.seeker.data.RetryPolicy
 import app.stakehealth.seeker.data.SolanaRpc
 import app.stakehealth.seeker.data.WatchChecker
@@ -32,6 +35,8 @@ import app.stakehealth.seeker.data.recommendedClient
 import app.stakehealth.seeker.ui.PrefsSettingsStore
 import app.stakehealth.seeker.ui.Texts
 import app.stakehealth.seeker.ui.UiText
+import kotlinx.coroutines.CancellationException
+import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 
 class PrefsWatchStore(context: Context) : WatchStore {
@@ -74,16 +79,33 @@ class WatchWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         val store = PrefsWatchStore(applicationContext)
         val snapshot = store.state
         if (snapshot.entries.isEmpty()) return Result.success()
+        val now = System.currentTimeMillis()
         val rpcUrl = PrefsSettingsStore(applicationContext).rpcUrl
         val run = try {
             WatchChecker(SolanaRpc(rpcUrl, recommendedClient(), retry = RetryPolicy(maxRetries = 3))).run(snapshot)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            store.update { it.copy(check = it.check.copy(lastTryMs = now)) }
+            deliver(store)
             return if (runAttemptCount < 2) Result.retry() else Result.success()
         }
-        val current = store.update { WatchLogic.applyRun(it, run.state) }
-        // Only alert for addresses still watched.
-        run.alerts.filter { a -> current.entry(a.address) != null }.forEach { Notifier.post(applicationContext, it) }
+        // New baselines and the alerts found are saved in one step; only then are the alerts posted.
+        store.update {
+            AlertPolicy.record(WatchLogic.applyRun(it, run.state), run.alerts, now)
+                .copy(check = CheckStatus(lastTryMs = now, lastOkMs = if (run.complete) now else it.check.lastOkMs))
+        }
+        deliver(store)
         return Result.success()
+    }
+
+    /** Posts what is due, including alerts of earlier runs that could not be shown then. */
+    private fun deliver(store: WatchStore) {
+        val now = System.currentTimeMillis()
+        val state = store.update { AlertPolicy.expire(it, now) }
+        for (r in AlertPolicy.due(state, now, ZoneId.systemDefault())) {
+            if (Notifier.post(applicationContext, r.alert.after(now - r.atMs))) store.update { AlertPolicy.markPosted(it, r.alert.key) }
+        }
     }
 }
 
@@ -99,32 +121,50 @@ object Notifier {
         )
     }
 
-    fun canPost(context: Context): Boolean =
-        Build.VERSION.SDK_INT < 33 ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    /** False when the permission is missing or the user turned off the app's notifications or this channel. */
+    fun canPost(context: Context): Boolean {
+        val nm = NotificationManagerCompat.from(context)
+        return nm.areNotificationsEnabled() && nm.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
 
-    fun post(context: Context, alert: Alert) {
-        if (!canPost(context)) return
-        ensureChannel(context)
+    fun needsPermission(context: Context): Boolean = Build.VERSION.SDK_INT >= 33 &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+
+    /** True when Android accepted the notification. */
+    fun post(context: Context, alert: Alert): Boolean {
         val id = alert.key.hashCode()
         val open = Intent(context, MainActivity::class.java)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EXTRA_ADDRESS, alert.address)
         val pi = PendingIntent.getActivity(context, id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val body = context.resolve(Texts.alertBody(alert))
+        return show(context, id, context.resolve(Texts.alertTitle(alert)), context.resolve(Texts.alertBody(alert)), pi)
+    }
+
+    /** A sample notification, so the user can see that alerts get through. */
+    fun postTest(context: Context): Boolean {
+        val open = Intent(context, MainActivity::class.java).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val pi = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return show(context, 0, context.getString(R.string.alert_test_title), context.getString(R.string.alert_test_body), pi)
+    }
+
+    private fun show(context: Context, id: Int, title: String, body: String, pi: PendingIntent): Boolean {
+        ensureChannel(context)
+        if (!canPost(context)) return false
         val n = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_shield)
-            .setContentTitle(context.resolve(Texts.alertTitle(alert)))
+            .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
-        try {
+        return try {
             NotificationManagerCompat.from(context).notify(id, n)
+            true
         } catch (_: SecurityException) {
             // Permission revoked between the check and the post.
+            false
         }
     }
 

@@ -18,6 +18,8 @@ import app.stakehealth.seeker.data.StakeEntry
 import app.stakehealth.seeker.data.StakeTxSource
 import app.stakehealth.seeker.data.Step
 import app.stakehealth.seeker.data.ValidatorReport
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -41,7 +43,14 @@ class WalletFlowsViewModelTest {
     private val stake = "CogentC52e7kktFfWHwsqSmr8LiS1yAtfqhHcftCPcBJ"
     private val vote = "5AC692spnjbegP7ttCXJEzUe8S81sLYsqJd8Ae6Zv1xU"
 
-    private class FakeStore(override var recent: List<String> = emptyList(), override var rpcUrl: String = DEFAULT_RPC_URL) : SettingsStore
+    private class FakeStore(override var recent: List<String> = emptyList(), override var rpcUrl: String = DEFAULT_RPC_URL) : SettingsStore {
+        val saved = mutableListOf<PendingTx?>()
+        override var pendingTx: PendingTx? = null
+            set(v) {
+                field = v
+                saved += v
+            }
+    }
 
     private inner class FakeSource : ReportSource {
         override suspend fun check(address: String, onProgress: (Step) -> Unit, onPartial: (CheckResult) -> Unit): CheckResult =
@@ -66,9 +75,10 @@ class WalletFlowsViewModelTest {
             return plan.copy(blockhash = vote, lastValidBlockHeight = 777, message = msg, transaction = DeactivateTx.unsignedTransaction(msg))
         }
         var waitedFor = 0L
+        var outcome: Confirmation = Confirmation.Confirmed
         override suspend fun awaitConfirmation(signature: String, lastValidBlockHeight: Long, timeoutMs: Long, intervalMs: Long): Confirmation {
             waitedFor = lastValidBlockHeight
-            return Confirmation.Confirmed
+            return outcome
         }
     }
 
@@ -89,13 +99,14 @@ class WalletFlowsViewModelTest {
     private var now = 1_000_000L
     private val watch = MemoryWatchStore()
     private val tx = FakeTx()
+    private val store = FakeStore()
     private lateinit var vm: StakeHealthViewModel
     private val st get() = vm.state.value
 
     @Before fun setUp() {
         Dispatchers.setMain(dispatcher)
         vm = StakeHealthViewModel(
-            sourceFor = { FakeSource() }, store = FakeStore(), work = dispatcher, watch = watch,
+            sourceFor = { FakeSource() }, store = store, work = dispatcher, watch = watch,
             txFor = { tx }, nonce = { "00112233aabbccdd" }, clock = { now },
         )
     }
@@ -164,9 +175,9 @@ class WalletFlowsViewModelTest {
         assertEquals(1, signer.txs.size)
         // The reviewed transaction with the newest blockhash, fetched when the wallet was open.
         val done = st.unstake as UnstakeState.Done
-        assertTrue(signer.txs.single().contentEquals(done.plan.transaction))
+        assertTrue(signer.txs.single().contentEquals(done.plan!!.transaction))
         assertFalse(signer.txs.single().contentEquals(review.plan.transaction))
-        assertEquals(DeactivateTx.message(wallet, stake, vote).toList(), done.plan.message.toList())
+        assertEquals(DeactivateTx.message(wallet, stake, vote).toList(), done.plan!!.message.toList())
         assertEquals(777L, tx.waitedFor)
         assertEquals("5igSig", done.signature)
         assertEquals(Confirmation.Confirmed, done.outcome)
@@ -211,5 +222,78 @@ class WalletFlowsViewModelTest {
             advanceUntilIdle()
             assertEquals(UnstakeState.Failed(stake, message, expired), st.unstake)
         }
+    }
+
+    private fun restarted() = StakeHealthViewModel(
+        sourceFor = { FakeSource() }, store = store, work = dispatcher, watch = watch, txFor = { tx }, clock = { now },
+    )
+
+    @Test fun pendingTransactionIsSavedBeforeTheWalletOpensAndClearedAtTheEnd() = runTest(dispatcher) {
+        vm.onWalletConnected(wallet)
+        advanceUntilIdle()
+        vm.openUnstake(stake)
+        advanceUntilIdle()
+        vm.confirmUnstake(FakeSigner())
+        advanceUntilIdle()
+        assertEquals(listOf(null, "5igSig"), store.saved.take(2).map { it!!.signature })
+        assertEquals(777L, store.saved[1]!!.lastValidBlockHeight)
+        assertEquals(null, store.pendingTx)
+    }
+
+    @Test fun sentTransactionIsFollowedAfterARestart() = runTest(dispatcher) {
+        store.pendingTx = PendingTx(wallet, stake, "5igSig", 555)
+        val again = restarted()
+        assertEquals(Screen.Unstake(stake), again.state.value.screen)
+        advanceUntilIdle()
+        assertEquals(555L, tx.waitedFor)
+        assertEquals(UnstakeState.Done(null, "5igSig", Confirmation.Confirmed), again.state.value.unstake)
+        assertEquals(null, store.pendingTx)
+    }
+
+    @Test fun afterARestartNotFoundIsNotCalledNotExecuted() = runTest(dispatcher) {
+        store.pendingTx = PendingTx(wallet, stake, "5igSig", 555)
+        tx.outcome = Confirmation.Expired
+        val again = restarted()
+        advanceUntilIdle()
+        assertEquals(Confirmation.TimedOut, (again.state.value.unstake as UnstakeState.Done).outcome)
+    }
+
+    @Test fun lostWalletAnswerIsReported() = runTest(dispatcher) {
+        store.pendingTx = PendingTx(wallet, stake, null, 1)
+        val again = restarted()
+        assertEquals(stake, again.state.value.interrupted!!.stakeAccount)
+        again.checkInterrupted()
+        advanceUntilIdle()
+        assertEquals(null, again.state.value.interrupted)
+        assertEquals(wallet, (again.state.value.report as ReportState.Ready).report.wallet)
+    }
+
+    @Test fun aSecondUnstakeDoesNotReplaceARunningOne() = runTest(dispatcher) {
+        vm.onWalletConnected(wallet)
+        advanceUntilIdle()
+        vm.openUnstake(stake)
+        advanceUntilIdle()
+        vm.confirmUnstake(object : WalletSigner {
+            override suspend fun signMessage(wallet: String, message: ByteArray) = ByteArray(64)
+            override suspend fun signAndSend(wallet: String, transaction: suspend () -> ByteArray): String = kotlinx.coroutines.awaitCancellation()
+        })
+        advanceUntilIdle()
+        vm.back()
+        vm.openUnstake(vote)
+        advanceUntilIdle()
+        assertEquals(Screen.Unstake(stake), st.screen)
+        assertTrue(st.unstake is UnstakeState.Signing)
+        assertEquals(1, tx.prepared)
+        vm.viewModelScope.cancel()
+    }
+
+    @Test fun reopensTheAddressAfterTheAppWasStopped() = runTest(dispatcher) {
+        vm.onWalletConnected(wallet)
+        advanceUntilIdle()
+        val again = restarted()
+        again.restore(vm.openAddress, st.connectedWallet)
+        advanceUntilIdle()
+        assertEquals(Screen.Report, again.state.value.screen)
+        assertEquals(wallet, again.state.value.connectedWallet)
     }
 }

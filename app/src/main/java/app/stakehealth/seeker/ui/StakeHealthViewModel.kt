@@ -3,6 +3,7 @@ package app.stakehealth.seeker.ui
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.stakehealth.seeker.core.AlertSettings
 import app.stakehealth.seeker.core.Base58
 import app.stakehealth.seeker.core.StakeAccount
 import app.stakehealth.seeker.core.UnstakeGate
@@ -40,7 +41,15 @@ import java.util.concurrent.atomic.AtomicInteger
 interface SettingsStore {
     var recent: List<String>
     var rpcUrl: String
+
+    /** The unstake transaction in progress, kept so that its result is found after the app was stopped. */
+    var pendingTx: PendingTx?
+        get() = null
+        set(_) = Unit
 }
+
+/** Public data only. [signature] is null until the wallet has answered. */
+data class PendingTx(val wallet: String, val stakeAccount: String, val signature: String?, val lastValidBlockHeight: Long)
 
 class PrefsSettingsStore(context: Context) : SettingsStore {
     private val p = context.applicationContext.getSharedPreferences("stakehealth", Context.MODE_PRIVATE)
@@ -51,9 +60,20 @@ class PrefsSettingsStore(context: Context) : SettingsStore {
         get() = p.getString(KEY_RPC, null) ?: DEFAULT_RPC_URL
         set(v) = p.edit().putString(KEY_RPC, v).apply()
 
+    // commit(): the process may be stopped as soon as the wallet app opens.
+    override var pendingTx: PendingTx?
+        get() = p.getString(KEY_PENDING, null)?.split('\n')?.takeIf { it.size == 4 }?.let { (w, s, sig, h) ->
+            h.toLongOrNull()?.let { PendingTx(w, s, sig.ifEmpty { null }, it) }
+        }
+        set(v) {
+            val text = v?.let { listOf(it.wallet, it.stakeAccount, it.signature.orEmpty(), it.lastValidBlockHeight).joinToString("\n") }
+            p.edit().putString(KEY_PENDING, text).commit()
+        }
+
     private companion object {
         const val KEY_RECENT = "recent"
         const val KEY_RPC = "rpc_url"
+        const val KEY_PENDING = "pending_tx"
     }
 }
 
@@ -62,6 +82,9 @@ sealed interface Screen {
     data object Report : Screen
     data class Validator(val vote: String) : Screen
     data object Settings : Screen
+
+    /** Background check, alert settings and the list of alerts. */
+    data object Alerts : Screen
 
     /** Review / sign / track the "Unstake (deactivate)" transaction for [stakeAccount]. */
     data class Unstake(val stakeAccount: String) : Screen
@@ -125,6 +148,8 @@ data class UiState(
     val connectedWallet: String? = null,
     val proof: ProofState = ProofState.None,
     val unstake: UnstakeState = UnstakeState.Idle,
+    /** The app was stopped while the wallet was open: the result of this transaction is not known. */
+    val interrupted: PendingTx? = null,
 ) {
     val screen: Screen get() = stack.last()
 }
@@ -165,8 +190,9 @@ sealed interface UnstakeState {
     /** Simulated; [plan] holds exactly what the wallet will be asked to sign. Signing only if simulation passed. */
     data class Review(val plan: DeactivatePlan) : UnstakeState
     data class Signing(val plan: DeactivatePlan) : UnstakeState
-    data class Confirming(val plan: DeactivatePlan, val signature: String) : UnstakeState
-    data class Done(val plan: DeactivatePlan, val signature: String, val outcome: Confirmation) : UnstakeState
+    /** [plan] is null when the app was restarted meanwhile. */
+    data class Confirming(val plan: DeactivatePlan?, val signature: String) : UnstakeState
+    data class Done(val plan: DeactivatePlan?, val signature: String, val outcome: Confirmation) : UnstakeState
 
     /** [expired]: the wallet reported that the transaction was too old; nothing was executed. */
     data class Failed(val stakeAccount: String, val reason: String, val expired: Boolean = false) : UnstakeState
@@ -200,6 +226,77 @@ class StakeHealthViewModel(
 
     private var job: Job? = null
     private val generation = AtomicInteger()
+
+    init {
+        store.pendingTx?.let(::resume)
+    }
+
+    /** After a restart: follows a sent transaction to its end, or tells the user that the wallet's answer was lost. */
+    private fun resume(p: PendingTx) {
+        val sig = p.signature
+        val tx = txFor?.invoke(_state.value.rpcUrl)
+        if (sig == null || tx == null) {
+            store.pendingTx = null
+            _state.update { it.copy(interrupted = p) }
+            return
+        }
+        _state.update { it.copy(unstake = UnstakeState.Confirming(null, sig), stack = listOf(Screen.Home, Screen.Unstake(p.stakeAccount))) }
+        viewModelScope.launch {
+            val outcome = try {
+                withContext(work) { tx.awaitConfirmation(sig, p.lastValidBlockHeight) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Confirmation.TimedOut
+            }
+            store.pendingTx = null
+            // Time has passed: "not found" may only mean that this RPC node keeps a short history.
+            val shown = if (outcome == Confirmation.Expired) Confirmation.TimedOut else outcome
+            _state.update { it.copy(unstake = UnstakeState.Done(null, sig, shown)) }
+        }
+    }
+
+    /** Shows the wallet of an interrupted transaction, whose stake account tells what happened. */
+    fun checkInterrupted() {
+        val p = _state.value.interrupted ?: return
+        _state.update { it.copy(interrupted = null) }
+        check(p.wallet)
+    }
+
+    fun dismissInterrupted() = _state.update { it.copy(interrupted = null) }
+
+    /** Address on screen, to reopen after Android stopped the app; null on the first screen. */
+    val openAddress: String?
+        get() = _state.value.takeIf { it.stack.size > 1 }?.let { st ->
+            when (val r = st.report) {
+                is ReportState.Loading -> r.wallet
+                is ReportState.Ready -> r.report.wallet
+                is ReportState.Failed -> r.wallet
+                is ReportState.ValidatorReady -> r.validator.validator.vote
+                ReportState.Idle -> null
+            }
+        }
+
+    /** Reopens what was on screen; does nothing when this view model still has its state. */
+    fun restore(address: String?, wallet: String?) {
+        val st = _state.value
+        if (st.report != ReportState.Idle || st.connectedWallet != null) return
+        if (wallet != null) _state.update { it.copy(connectedWallet = wallet) }
+        if (address != null && st.unstake == UnstakeState.Idle) check(address)
+    }
+
+    /** The background check may have changed the watch list while the app was open. */
+    fun reloadWatch() = _state.update { it.copy(watch = watch.state) }
+
+    fun openAlerts() {
+        reloadWatch()
+        push(Screen.Alerts)
+    }
+
+    fun setAlertSettings(s: AlertSettings) {
+        val next = watch.update { it.copy(settings = s) }
+        _state.update { it.copy(watch = next) }
+    }
 
     fun onAddressChange(s: String) = _state.update { it.copy(addressInput = s.trim(), addressInvalid = false) }
 
@@ -297,6 +394,13 @@ class StakeHealthViewModel(
     fun openUnstake(stakeAccount: String) {
         val wallet = _state.value.connectedWallet ?: return
         val tx = txFor?.invoke(_state.value.rpcUrl) ?: return
+        // One transaction at a time: while one is open in the wallet or being confirmed, show that one.
+        val running = when (val u = _state.value.unstake) {
+            is UnstakeState.Signing -> u.plan.stakeAccount
+            is UnstakeState.Confirming -> store.pendingTx?.stakeAccount ?: u.plan?.stakeAccount ?: stakeAccount
+            else -> null
+        }
+        if (running != null) return push(Screen.Unstake(running))
         _state.update { it.copy(unstake = UnstakeState.Preparing(stakeAccount), stack = it.stack + Screen.Unstake(stakeAccount)) }
         viewModelScope.launch {
             val next = try {
@@ -331,16 +435,20 @@ class StakeHealthViewModel(
                     _state.update { it.copy(unstake = UnstakeState.Signing(plan)) }
                 }
                 val reviewed = plan
+                store.pendingTx = PendingTx(plan.wallet, plan.stakeAccount, null, plan.lastValidBlockHeight)
                 val sig = signer.signAndSend(plan.wallet) {
                     // Same transaction as reviewed, only the blockhash is newer: it is valid for about 30 seconds.
                     withContext(work) { tx.withFreshBlockhash(reviewed) }.also { plan = it }.transaction
                 }
+                store.pendingTx = PendingTx(plan.wallet, plan.stakeAccount, sig, plan.lastValidBlockHeight)
                 _state.update { it.copy(unstake = UnstakeState.Confirming(plan, sig)) }
                 val outcome = withContext(work) { tx.awaitConfirmation(sig, plan.lastValidBlockHeight) }
+                store.pendingTx = null
                 _state.update { it.copy(unstake = UnstakeState.Done(plan, sig, outcome)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                store.pendingTx = null
                 val reason = e.message ?: e.javaClass.simpleName
                 val expired = reason.contains("blockhash", ignoreCase = true) || reason.contains("block height exceeded", ignoreCase = true)
                 _state.update { it.copy(unstake = UnstakeState.Failed(review.plan.stakeAccount, reason, expired)) }

@@ -18,11 +18,16 @@ Statuses: TODO, IN_PROGRESS, BLOCKED, IMPLEMENTED, VERIFIED, DONE.
 | T-106, T-121 RPC limits, partial results | High | VERIFIED | Shared limiter, three stages | `data/Http.kt`, `data/SolanaRpc.kt`, `data/Repository.kt` | Unit tests; live runs without refusals | - | - |
 | T-107 Fresh blockhash | High | IMPLEMENTED | - | `data/StakeActions.kt`, `MainActivity.kt` | Unit tests; live simulation of an unsigned transaction | Signing not tested on a device | Device test |
 | T-108 Texts and README | Critical | DONE | Public README corrected (`1aed744`); README for 1.1.0 in this branch | `README.md`, `strings.xml` | - | Published APK is still 0.2.1 | Owner decides on publishing |
-| T-109 Tests | Critical | DONE | - | `app/src/test` | 199 unit and live tests: 198 passed, 1 skipped (timing only, run separately) | No UI tests | - |
+| T-109 Tests | Critical | DONE | - | `app/src/test` | At 1.1.0: 199 unit and live tests: 198 passed, 1 skipped (timing only, run separately) | No UI tests | - |
 | T-110 Bouncy Castle 1.87, no test activities | Medium | VERIFIED | - | `app/build.gradle.kts` | Checked in the release APK | - | - |
 | T-120 Cache, updated time, offline | High | VERIFIED | Files instead of Room (D9) | `data/ResponseCache.kt` | Unit tests; saved report in 44-65 ms | - | Device test |
 | T-122 Measurements | High | DONE, owner's RPC open | See below | `LiveSmokeTest.kt` | - | From a server, not a phone | Measure on the Seeker |
 | T-123 RPC network check | Medium | IMPLEMENTED | Genesis hash | `ui/StakeHealthViewModel.kt` | Unit tests | - | - |
+| V1.2-1 Alerts that are not lost, history, settings | High | IMPLEMENTED | T-202, M2, M5 | `core/AlertPolicy.kt`, `watch/Watch.kt`, `ui/AlertsScreen.kt` | Unit tests | Not on a device | Device test, 24 h |
+| V1.2-2 Interrupted signing, rotation | High | IMPLEMENTED | M8 | `ui/StakeHealthViewModel.kt`, `MainActivity.kt` | Unit tests | Not on a device | Device test |
+| V1.2-3 Accounts created by a split | Medium | IMPLEMENTED | N1 | `data/Repository.kt`, `core/Rewards.kt` | Unit tests; live run | First 10 unpaid accounts of a wallet | - |
+| V1.2-4 Disclosure of the SUNREN link | High | DONE | README and Settings | `README.md`, `strings.xml` | - | - | - |
+| V1.2-5 New design, five tabs | High | TODO | Mock-up first | - | - | - | Owner approves the mock-up |
 
 ## Measurements (T-122)
 

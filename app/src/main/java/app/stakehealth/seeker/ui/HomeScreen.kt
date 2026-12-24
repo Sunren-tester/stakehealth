@@ -32,6 +32,18 @@ import app.stakehealth.seeker.R
 fun HomeScreen(state: UiState, vm: StakeHealthViewModel, modifier: Modifier = Modifier, onConnectWallet: () -> Unit = {}) {
     val clipboard = LocalClipboardManager.current
     LazyColumn(modifier.fillMaxSize(), contentPadding = ScreenPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        state.interrupted?.let { p ->
+            item {
+                SectionCard {
+                    Text(stringResource(R.string.interrupted_title), style = MaterialTheme.typography.titleMedium, color = Palette.Fair)
+                    Text(stringResource(R.string.interrupted_body, Format.shortAddress(p.stakeAccount)), style = MaterialTheme.typography.bodyMedium)
+                    Button(onClick = vm::checkInterrupted, modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget)) {
+                        Text(stringResource(R.string.interrupted_check))
+                    }
+                    TextButton(onClick = vm::dismissInterrupted) { Text(stringResource(R.string.interrupted_dismiss)) }
+                }
+            }
+        }
         item { Text(stringResource(R.string.home_tagline), style = MaterialTheme.typography.headlineSmall) }
         item {
             OutlinedTextField(
@@ -145,6 +157,7 @@ fun SettingsScreen(state: UiState, vm: StakeHealthViewModel, modifier: Modifier 
         }
         item { SectionTitle(stringResource(R.string.settings_about_title)) }
         item { Text(stringResource(R.string.settings_about_body, BuildConfig.VERSION_NAME), style = MaterialTheme.typography.bodyMedium) }
+        item { Text(stringResource(R.string.settings_disclosure), style = MaterialTheme.typography.bodyMedium) }
         item { Text(stringResource(R.string.settings_credits), style = MaterialTheme.typography.bodyMedium) }
     }
 }

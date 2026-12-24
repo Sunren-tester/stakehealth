@@ -67,8 +67,24 @@ class MainActivity : ComponentActivity(), WalletSigner {
         walletSender = ActivityResultSender(this)
         Notifier.ensureChannel(this)
         WatchScheduler.sync(this, vm.state.value.watch.entries.isNotEmpty())
-        if (savedInstanceState == null) openFromNotification(intent)
+        if (savedInstanceState == null) {
+            openFromNotification(intent)
+        } else {
+            vm.restore(savedInstanceState.getString(STATE_ADDRESS), savedInstanceState.getString(STATE_WALLET))
+        }
         setContent { StakeHealthTheme { StakeHealthApp(vm, onConnectWallet = ::connectWallet, signer = this) } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vm.reloadWatch()
+    }
+
+    /** Only public addresses: enough to reopen the same report if Android stops the app in the background. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_ADDRESS, vm.openAddress)
+        outState.putString(STATE_WALLET, vm.state.value.connectedWallet)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -162,6 +178,8 @@ class MainActivity : ComponentActivity(), WalletSigner {
     }
 
     private companion object {
+        const val STATE_ADDRESS = "address"
+        const val STATE_WALLET = "wallet"
         const val IDENTITY_NAME = "Stake Health"
         const val IDENTITY_URI = "https://sunren.network"
     }

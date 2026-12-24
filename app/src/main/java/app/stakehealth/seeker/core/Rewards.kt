@@ -53,7 +53,7 @@ object Rewards {
      */
     fun wasActive(a: StakeAccount, epoch: Long): Boolean =
         a.voter != null && a.activationEpoch < epoch.toULong() && a.deactivationEpoch >= epoch.toULong() &&
-            a.activationEpoch != a.deactivationEpoch
+            a.activationEpoch != a.deactivationEpoch && a.existedIn(epoch)
 
     /**
      * Reward before commission: from the payout when the rate allows it, otherwise this account's share of the

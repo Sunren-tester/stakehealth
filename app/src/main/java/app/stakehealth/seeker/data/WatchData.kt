@@ -1,8 +1,12 @@
 package app.stakehealth.seeker.data
 
 import app.stakehealth.seeker.core.Alert
+import app.stakehealth.seeker.core.AlertRecord
+import app.stakehealth.seeker.core.AlertSettings
+import app.stakehealth.seeker.core.CheckStatus
 import app.stakehealth.seeker.core.CommissionAnalyzer
 import app.stakehealth.seeker.core.CommissionPattern
+import app.stakehealth.seeker.core.Delivery
 import app.stakehealth.seeker.core.EpochClock
 import app.stakehealth.seeker.core.EpochPayout
 import app.stakehealth.seeker.core.FIRST_LAMPORT_CREDITS_EPOCH
@@ -69,9 +73,17 @@ object WatchSeed {
 /** JSON (de)serialization of [WatchState] for SharedPreferences (org.json, no reflection). */
 object WatchCodec {
     fun encode(s: WatchState): String = JSONObject()
-        .put("v", 2)
+        .put("v", 3)
         .put("seen", JSONArray(s.seenAlerts))
         .put("entries", JSONArray().also { arr -> s.entries.forEach { arr.put(entry(it)) } })
+        .put("alerts", JSONArray().also { arr -> s.alerts.forEach { arr.put(record(it)) } })
+        .put(
+            "settings",
+            JSONObject().put("minRaise", s.settings.minRaiseBps).put("offline", s.settings.offline)
+                .putOpt("quietFrom", s.settings.quietFrom).putOpt("quietTo", s.settings.quietTo),
+        )
+        .putOpt("lastTry", s.check.lastTryMs)
+        .putOpt("lastOk", s.check.lastOkMs)
         .toString()
 
     /** Unreadable input gives an empty state (a corrupt pref must not crash the app or the worker). */
@@ -82,6 +94,12 @@ object WatchCodec {
             WatchState(
                 entries = o.optJSONArray("entries").objects().map(::entryOf),
                 seenAlerts = o.optJSONArray("seen").strings(),
+                // One unreadable alert (for example of a newer version) must not cost the watch list.
+                alerts = o.optJSONArray("alerts").objects().mapNotNull { runCatching { recordOf(it) }.getOrNull() },
+                settings = o.optJSONObject("settings")?.let {
+                    AlertSettings(it.optInt("minRaise", 0), it.optBoolean("offline", true), it.optIntOrNull("quietFrom"), it.optIntOrNull("quietTo"))
+                } ?: AlertSettings(),
+                check = CheckStatus(o.optLongOrNull("lastTry"), o.optLongOrNull("lastOk")),
             )
         } catch (e: Exception) {
             WatchState()
@@ -103,6 +121,28 @@ object WatchCodec {
         streak = Streak(o.optInt("streak", 0), o.optLongOrNull("streakEpoch")),
         verified = o.optBoolean("verified", false),
     )
+
+    private fun record(r: AlertRecord): JSONObject {
+        val o = JSONObject().put("at", r.atMs).put("delivery", r.delivery.name).put("address", r.alert.address).put("vote", r.alert.vote)
+        return when (val a = r.alert) {
+            is Alert.Delinquent -> o.put("kind", "offline").put("epoch", a.epoch)
+            is Alert.CommissionRaised -> o.put("kind", "raise").put("epoch", a.epoch).put("from", a.fromBps).put("to", a.toBps)
+                .put("fromEpoch", a.fromEpoch).put("exact", a.exact).put("hours", a.hoursToAct)
+        }
+    }
+
+    private fun recordOf(o: JSONObject): AlertRecord {
+        val address = o.getString("address")
+        val vote = o.getString("vote")
+        val alert = when (val k = o.getString("kind")) {
+            "offline" -> Alert.Delinquent(address, vote, o.getLong("epoch"))
+            "raise" -> Alert.CommissionRaised(
+                address, vote, o.getInt("from"), o.getInt("to"), o.getLong("epoch"), o.getLong("fromEpoch"), o.getBoolean("exact"), o.getLong("hours"),
+            )
+            else -> throw IllegalArgumentException("unknown alert kind $k")
+        }
+        return AlertRecord(alert, o.getLong("at"), Delivery.valueOf(o.getString("delivery")))
+    }
 
     private fun validator(v: ValidatorWatch) = JSONObject()
         .put("vote", v.vote)
@@ -137,7 +177,12 @@ object WatchCodec {
 }
 
 /** Result of one background run: the new state (to merge with [WatchLogic.applyRun]) and the alerts to post. */
-data class WatchRun(val state: WatchState, val alerts: List<Alert>)
+data class WatchRun(
+    val state: WatchState,
+    val alerts: List<Alert>,
+    /** False when the stakes of some watched wallet could not be read. */
+    val complete: Boolean = true,
+)
 
 /**
  * Background check of the watch list with few RPC calls: epoch info, vote accounts, the wallets' stake accounts, and
@@ -201,7 +246,7 @@ class WatchChecker(private val rpc: SolanaRpc) {
             next.copy(streak = StreakLogic.update(entry.streak, ei.epoch, StreakLogic.isHealthy(scores)))
         }
         val (fresh, seen) = WatchLogic.dedupe(alerts, state.seenAlerts)
-        return WatchRun(WatchState(entries, seen), fresh)
+        return WatchRun(WatchState(entries, seen), fresh, complete = read.size == state.entries.size)
     }
 
     /** Payouts of [epoch] for the validators that do not have them yet; empty when they cannot be read now. */

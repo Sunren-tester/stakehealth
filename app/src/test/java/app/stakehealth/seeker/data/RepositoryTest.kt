@@ -329,4 +329,37 @@ class RepositoryTest {
         assertEquals(3, r.stakeAccounts.size)
         assertTrue(r.validators.all { it.error != null })
     }
+
+    /** A split keeps the activation epoch, but earlier rewards went to the original account. */
+    private fun withSignaturesOf(account: String, answer: () -> MockResponse) {
+        val rest = chain.rpc.getValue("getSignaturesForAddress")
+        chain.rpc["getSignaturesForAddress"] = { p -> if (p.getString(0) == account) answer() else rest(p) }
+    }
+
+    private fun ruggedAccount(r: Report) = r.stakeAccounts.first { it.account.voter == World.RUGGER }
+
+    @Test fun anAccountCreatedThisEpochIsNotCalledUnpaid() = runBlocking {
+        val account = ruggedAccount(repo().report(World.wallet)).account.pubkey
+        withSignaturesOf(account) {
+            rpcResult(JSONArray().put(JSONObject().put("signature", "S").put("slot", World.EPOCH * 432_000 + 5).put("err", JSONObject.NULL)))
+        }
+        val s = ruggedAccount(repo().report(World.wallet))
+        assertEquals(World.EPOCH, s.account.createdEpoch)
+        assertFalse(Flag.NoRewardLastEpoch in s.health.flags)
+        assertNull(s.rewards)
+    }
+
+    @Test fun anAccountThatExistedStaysUnpaid() = runBlocking {
+        val account = ruggedAccount(repo().report(World.wallet)).account.pubkey
+        withSignaturesOf(account) {
+            rpcResult(JSONArray().put(JSONObject().put("signature", "S").put("slot", (World.EPOCH - 1) * 432_000 + 5).put("err", JSONObject.NULL)))
+        }
+        assertTrue(Flag.NoRewardLastEpoch in ruggedAccount(repo().report(World.wallet)).health.flags)
+    }
+
+    @Test fun unknownAgeGivesNoPenalty() = runBlocking {
+        val account = ruggedAccount(repo().report(World.wallet)).account.pubkey
+        withSignaturesOf(account) { rpcError(-32019, "Failed to query long-term storage; please try again") }
+        assertFalse(Flag.NoRewardLastEpoch in ruggedAccount(repo().report(World.wallet)).health.flags)
+    }
 }

@@ -21,7 +21,15 @@ data class StakeAccount(
     val lastReward: LastReward? = null,
     val staker: String? = null,
     val withdrawer: String? = null,
-)
+    /**
+     * Epoch in which this account appeared, if that is known. A split keeps the activation epoch of the original
+     * account, but earlier rewards were paid to the original.
+     */
+    val createdEpoch: Long? = null,
+) {
+    /** False when the account certainly did not exist yet when the rewards of [epoch] were paid out. */
+    fun existedIn(epoch: Long): Boolean = createdEpoch == null || createdEpoch <= epoch
+}
 
 /** Decoded vote account. Commission is in basis points (V4) or percent × 100 (older versions). */
 data class VoteAccount(

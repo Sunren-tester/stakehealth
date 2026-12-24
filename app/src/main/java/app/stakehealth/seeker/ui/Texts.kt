@@ -3,6 +3,8 @@ package app.stakehealth.seeker.ui
 import androidx.annotation.StringRes
 import app.stakehealth.seeker.R
 import app.stakehealth.seeker.core.Alert
+import app.stakehealth.seeker.core.Delivery
+import app.stakehealth.seeker.core.WatchState
 import app.stakehealth.seeker.core.ChargedGap
 import app.stakehealth.seeker.core.CommissionAssessment
 import app.stakehealth.seeker.core.Confidence
@@ -30,6 +32,9 @@ sealed interface Failure {
     data object RateLimited : Failure
     data class Network(val detail: String?) : Failure
 }
+
+/** Checks run about hourly; after this long something holds them back. */
+private const val CHECK_LATE_MS = 3 * 3_600_000L
 
 /** Plain-English texts for core/data values (resource ids, so they are unit-testable without Android). */
 object Texts {
@@ -157,11 +162,32 @@ object Texts {
         is Alert.CommissionRaised -> {
             val args = listOf(Format.bps(a.fromBps), Format.bps(a.toBps), a.fromEpoch, a.lastEpochToAct, a.hoursToAct)
             when {
-                a.lastEpochToAct < a.epoch -> UiText(R.string.alert_raise_body_late, args.take(3))
+                a.lastEpochToAct < a.epoch || a.hoursToAct <= 0 -> UiText(R.string.alert_raise_body_late, args.take(3))
                 a.exact -> UiText(R.string.alert_raise_body, args)
                 else -> UiText(R.string.alert_raise_body_unsure, args)
             }
         }
+    }
+
+    /** [late]: the last complete check is older than it should be. */
+    data class CheckLine(val text: UiText, val late: Boolean)
+
+    fun checkStatus(s: WatchState, nowMs: Long): CheckLine {
+        val ok = s.check.lastOkMs
+        return when {
+            s.entries.isEmpty() -> CheckLine(UiText(R.string.alerts_check_nothing), false)
+            ok != null -> CheckLine(UiText(R.string.alerts_check_ok, Format.ago(nowMs - ok)), nowMs - ok > CHECK_LATE_MS)
+            s.check.lastTryMs != null -> CheckLine(UiText(R.string.alerts_check_failed, Format.ago(nowMs - s.check.lastTryMs)), true)
+            else -> CheckLine(UiText(R.string.alerts_check_waiting), false)
+        }
+    }
+
+    /** Why an alert was not shown as a notification; null when it was. */
+    fun delivery(d: Delivery): UiText? = when (d) {
+        Delivery.POSTED -> null
+        Delivery.PENDING -> UiText(R.string.delivery_pending)
+        Delivery.MUTED -> UiText(R.string.delivery_muted)
+        Delivery.EXPIRED -> UiText(R.string.delivery_expired)
     }
 
     fun failure(f: Failure): UiText = when (f) {

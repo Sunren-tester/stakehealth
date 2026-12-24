@@ -116,7 +116,7 @@ fun assess(
         }
     }
     // Active for the whole previous epoch, yet nothing was paid for it.
-    val fullyActiveLastEpoch = a.activationEpoch + 1uL < epoch
+    val fullyActiveLastEpoch = a.activationEpoch + 1uL < epoch && a.existedIn(epoch.toLong() - 1)
     if (rewardsKnown && fullyActiveLastEpoch && (a.lastReward == null || a.lastReward.lamports == 0uL)) {
         score -= 20
         flags += Flag.NoRewardLastEpoch
