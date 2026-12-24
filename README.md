@@ -8,8 +8,10 @@ Mobile Apps with CoinGecko Data" hackathon (Superteam Earn).
 
 **Demo video (Seeker, mainnet):** https://youtube.com/shorts/2uPSAvL8y2E
 
-**This branch is 1.1.0, in development.** It is not published and has not been tested on a physical Seeker yet. The
-published APK is [0.2.1](apk/stake-health-0.2.1.apk) (SHA-256
+**This branch is 1.1.0, in development.** Test build, not yet tried on a physical Seeker:
+[apk/stake-health-1.1.0-test.apk](apk/stake-health-1.1.0-test.apk) (SHA-256
+`f4c03b05147c8970ecc6cbc27caea3cbbcb6429f8aa7fcda95daf1298ef4e791`). The
+current release is [0.2.1](apk/stake-health-0.2.1.apk) (SHA-256
 `e51507cb5afbcafe62de1b5b6cfc78854f510949aa6f362be449d02e3ad235c0`). It has [known errors](#errors-in-021-fixed-in-110).
 The demo video shows 0.1.0.
 

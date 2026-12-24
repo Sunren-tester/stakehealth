@@ -1,6 +1,6 @@
 # Known issues
 
-Development version 1.1.0 (branch `stake-health-v2`, not published). The published 0.2.1 has all defects listed in
+Development version 1.1.0 (branch `stake-health-v2`, test build only). The published 0.2.1 has all defects listed in
 [AUDIT.md](AUDIT.md), which also explains each ID.
 
 ## Fixed in 1.1.0
