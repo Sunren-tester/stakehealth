@@ -1,5 +1,9 @@
 # Demo video script (≤ 3 min, recorded on a Seeker)
 
+> **Outdated (2026-12-24).** This is the script of the published 0.1.0 demo. Its statements about time left "before
+> rewards are paid" are wrong: a commission raise in epoch N first applies to the rewards of epoch N+2. See
+> "Known errors in 0.2.1" in the README.
+
 **Before recording:** allow notifications once off-camera; copy the validator address
 `5AC692spnjbegP7ttCXJEzUe8S81sLYsqJd8Ae6Zv1xU`; record the screen (Quick Settings → Screen record).
 Checks take ~30 s on the free public RPC: keep the loading steps for 3–4 s and cut the rest. Never fake a result.

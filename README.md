@@ -2,8 +2,8 @@
 
 An Android app for the Solana Seeker phone that answers one question: **is your staked SOL actually earning?**
 It reads your stake accounts and your liquid staking tokens (LSTs) straight from the chain, scores each validator,
-and warns you before a validator takes your rewards. Built for the "Long Tail: Seeker Mobile Apps with CoinGecko
-Data" hackathon (Superteam Earn).
+and notifies you when a validator you watch raises its commission or goes offline. Built for the "Long Tail: Seeker
+Mobile Apps with CoinGecko Data" hackathon (Superteam Earn).
 
 **Demo video (Seeker, mainnet):** https://youtube.com/shorts/2uPSAvL8y2E
 
@@ -12,23 +12,43 @@ Data" hackathon (Superteam Earn).
 Package `app.stakehealth.seeker`. No keys in the app, no backend. The wallet signs
 only in two flows the user starts, and the app shows exactly what will be signed before each.
 
+## Known errors in 0.2.1
+
+Corrected on 2026-12-24 after an audit of our own release. The APK in this repository still contains these errors; a
+fixed version is in development.
+
+1. **Wrong timing.** The app, the demo video and earlier versions of this README said that a commission raise takes the
+   rewards paid at the end of the same epoch. That is wrong. Since epoch 991
+   ([SIMD-0249](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0249-delay-commission-updates.md))
+   a raise made in epoch N first applies to the rewards of epoch N+2. Ignore the "rewards are paid in ~X h" text in
+   alerts. A validator that keeps toggling its commission may already be charging the higher rate.
+2. **Ordinary raises are called a "commission rug".** Any raise in the current epoch, even 0% to 5%, gets the ACTIVE
+   verdict and a score of 10 at most. A raise alone is not evidence of abuse.
+3. **"Rewards lost" is about 2x too high.** It assumes 400 ms slots; mainnet has targeted 200 ms since epoch 1052. It
+   also counts cycles instead of reading what was paid, so treat the figure as unreliable.
+4. **"Commission raised since your last reward" never appears**, because the RPC no longer returns that field.
+
 ## The problem
 
-Wallets show a validator's commission as it is *right now*. The validator's withdraw authority can change it at any
-time, and rewards are paid at the epoch boundary, so the number in a wallet can differ from the one that applied.
+Wallets show a validator's commission as it is *right now*. The commission that applies to an epoch's rewards is the one
+the validator had at the **start of the previous epoch** (SIMD-0249). A validator that changes its commission during
+the epoch can therefore show one number and charge another.
 
-**Evidence from mainnet (measured by the authors, all on-chain and verifiable):**
+**Evidence from mainnet (on-chain, read on 2026-12-23):**
 
-- Validator [`5AC692sp...`](https://solscan.io/account/5AC692spnjbegP7ttCXJEzUe8S81sLYsqJd8Ae6Zv1xU) sets its
-  commission to 100% about 13 hours before each epoch ends, and back to 0% about 3 minutes after the next epoch
-  starts. The raise and lower transactions are signed by its withdraw authority
+- Validator [`5AC692sp...`](https://solscan.io/account/5AC692spnjbegP7ttCXJEzUe8S81sLYsqJd8Ae6Zv1xU) was at 100%
+  commission at the start of every epoch from 1102 to 1123. In epochs 1102-1122, except 1110 when it stayed at 100%,
+  it was set to 0% shortly after the start and back to 100% near the middle of the epoch, so it showed 0% about half of
+  the time.
+  The changes are signed by its withdraw authority
   [`mAjUnn5g...`](https://solscan.io/account/mAjUnn5gtF4wWkMMRSKpaYntZmdFas9eRVGs8Uxr9uu).
-- This repeats every epoch since at least 2026-11-16.
-- Its 214 delegated stake accounts received 0 inflation rewards in epochs 1106 and 1107.
-- Wallets show this validator at 0%.
-- Separately, 66 validators sit openly at 100% commission, with 9,850 delegated stake accounts.
+- For the rewards of epochs 1103-1122 the vote account received the whole gross amount, 26.10 SOL. Delegators received
+  nothing.
+- 187 active stake accounts with 9,387 SOL were delegated to it.
 
-Stake Health checks the commission *history*.
+This shows what was set and what was paid. It does not show why, and we make no claim about intent.
+
+Stake Health checks the commission *history*, not only the current number.
 
 ## Features
 - **Check any address.** Paste a wallet to see its stake accounts, or paste a validator vote address to check that
@@ -55,20 +75,20 @@ Stake Health checks the commission *history*.
   Genesis Token collection `GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te`. Staked SKR is read from the SKR staking
   program `SKRskrmtL83pcL4YqLWt6iPefDqwXQWHSw9S9vz94BZ` (`getProgramAccounts` on the user's stake accounts, shares ×
   the config's share price; the raw layout was decoded from mainnet accounts, see `data/SkrStaking.kt`).
-- **Rewards lost (estimate).** For stake at a rugging validator (one epoch per rug cycle), or with no reward last
-  epoch: stake × staker inflation rate (`getInflationRate().validator`) ÷ staked share of supply (sum of
-  `activatedStake` / `getSupply().total`) × epoch length in years (slots × measured slot time / 365.25 days) ×
+- **Rewards lost (estimate, [unreliable in 0.2.1](#known-errors-in-021)).** For stake at a validator with detected cycles
+  (one epoch per cycle), or with no reward last epoch: stake × staker inflation rate (`getInflationRate().validator`) ÷ staked share of supply (sum of
+  `activatedStake` / `getSupply().total`) × epoch length in years (slots × a fixed 400 ms / 365.25 days) ×
   epochs lost. Shown as "≈ X SOL ≈ $Y lost in the last N epochs (estimate; price: CoinGecko)".
 - **Per-stake-account health score (0-100)** with plain-language flags: offline validator, weak voting, commission
   raised, high commission, no reward paid last epoch, one of the largest validators, not earning.
-- **Commission rug detector.** Reads the validator's withdraw authority from its vote account, then the
+- **Commission cycle check (called "commission rug" in 0.2.1).** Reads the validator's withdraw authority from its vote account, then the
   authority's recent transactions, and finds raise-before / lower-after-the-epoch-boundary cycles. Verdicts: none,
-  warning, systematic, active.
-- **Validator detail.** Commission timeline with rug pairs highlighted, and Solscan links.
+  warning, systematic, active. A verdict describes a pattern, not intent.
+- **Validator detail.** Commission timeline with raise/lower pairs highlighted, and Solscan links.
 - **LST exit check.** For LSTs in the wallet: price in SOL, USD value, top pool and an *estimated* exit price impact.
 - **Watch list (up to 5 addresses).** An hourly background check posts local notifications when a validator goes
-  offline, raises its commission (with "rug pattern, rewards paid in ~X h" when the raise is late in the epoch), or
-  when the rug verdict turns active. Alerts are deduplicated per validator, epoch and kind.
+  offline, raises its commission, or when the verdict turns active. The "rewards are paid in ~X h" text in these alerts is
+  [wrong](#known-errors-in-021). Alerts are deduplicated per validator, epoch and kind.
 - **Epoch card and healthy streak.** "Epoch N, ends in ~X h", plus a counter of consecutive epochs in which every
   earning stake account of a watched wallet scored 80 or more.
 
@@ -105,7 +125,7 @@ Integers only.
 | Validator delinquent (offline) | Score 0 |
 | Otherwise | Start at 100, then subtract below, clamp to 0-100 |
 | Credits per SOL last epoch below 95% of the median | minus (95 - pct) x 2, capped at 40 |
-| Commission higher than at the last reward | minus 30 |
+| Commission higher than at the last reward (never fires, see known errors) | minus 30 |
 | Commission 50% or more | minus 30 |
 | Fully active last epoch but no reward paid (skipped while rewards cannot be read) | minus 20 |
 | Validator is in the superminority (smallest set of top validators holding over 1/3 of stake) | minus 10 |
@@ -117,7 +137,8 @@ subtracts 30. NONE changes nothing.
 
 **Rug verdict** (`core/RugDetector.kt`): a cycle is a commission raise in epoch N followed by a lower in epoch N+1
 within the first 100,000 slots (23.1% of an epoch). One cycle is WARNING, two or more is SYSTEMATIC. ACTIVE means
-the latest change is a raise in the current epoch with no lowering yet.
+the latest change is a raise in the current epoch with no lowering yet, which wrongly includes ordinary raises (see
+[known errors](#known-errors-in-021)).
 
 **Healthy streak:** +1 per new epoch in which every earning stake account scores 80 or more, otherwise reset to 0.
 
@@ -180,9 +201,8 @@ A signed release build reads its keystore from a properties file outside the rep
   (`signMessagesDetached`, verified on the device with Ed25519), and *Unstake (deactivate)*
   (`signAndSendTransactions` of a Stake program Deactivate transaction that is simulated and explained first).
   On a Seeker the wallet is Seed Vault; any MWA wallet works, including Solana Mobile's Fake Wallet for testing.
-- **Phone-only features:** local push notifications from an hourly background check (WorkManager) that warn
-  as soon as a validator raises its commission (for the rug pattern we found, ~13 h before rewards are paid),
-  plus a healthy-epoch streak.
+- **Phone-only features:** local push notifications from an hourly background check (WorkManager) that report
+  a commission raise or an offline validator, plus a healthy-epoch streak.
 - **Seeker-specific:** SKR balance (wallet + staked to Guardians) valued with CoinGecko and an on-chain check for the Seeker Genesis Token
   (Token-2022 group membership).
 - **On-chain data:** stake and vote accounts decoded from raw bytes, commission-change transactions of the
@@ -191,7 +211,7 @@ A signed release build reads its keystore from a properties file outside the rep
 ## Screenshots
 Taken on a Solana Seeker (mainnet, 15 Dec 2026).
 
-| Live commission rug detected | Sign to verify (MWA) | Stake report + unstake |
+| Commission cycle detected (0.1.0 wording) | Sign to verify (MWA) | Stake report + unstake |
 |---|---|---|
 | <img src="screenshots/Screenshot_3.png" width="260"> | <img src="screenshots/Screenshot_11.png" width="260"> | <img src="screenshots/Screenshot_22.png" width="260"> |
 
@@ -209,8 +229,8 @@ toolchain), so the project uses its own Gradle setup with the same official MWA 
 - **Reward data.** Public RPC nodes prune old epochs, and right after an epoch starts last-epoch rewards cannot be
   read; the "no reward" rule is skipped then.
 - **Wallets with more than 200 stake accounts** are refused (they look like stake pools or custodians).
-- **Background alerts** use WorkManager, which is not exact. Doze can delay checks by tens of minutes; the 13 hour
-  warning window absorbs this. Alerts are checked hourly, not instantly.
+- **Background alerts** use WorkManager, which is not exact. Doze can delay checks, so an alert is not
+  guaranteed to arrive by a given time. Alerts are checked about hourly, not instantly.
 - A low score is a prompt to look, not proof of intent.
 
 ## License
