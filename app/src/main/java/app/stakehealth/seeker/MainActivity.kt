@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity(), WalletSigner {
         MobileWalletAdapter(
             connectionIdentity = ConnectionIdentity(
                 identityUri = Uri.parse(IDENTITY_URI),
-                iconUri = Uri.parse("favicon.ico"),
+                iconUri = Uri.parse("favicon.svg"),
                 identityName = IDENTITY_NAME,
             ),
         ).also { it.blockchain = Solana.Mainnet }
@@ -163,6 +163,6 @@ class MainActivity : ComponentActivity(), WalletSigner {
 
     private companion object {
         const val IDENTITY_NAME = "Stake Health"
-        const val IDENTITY_URI = "https://github.com"
+        const val IDENTITY_URI = "https://sunren.network"
     }
 }

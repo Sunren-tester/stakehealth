@@ -15,3 +15,4 @@
 | D11 | Pattern threshold: 3 epochs with a rate hidden by 10 points or more, and 2 large raises | One raise, or one correction, must never look like a pattern | 2 cycles (0.2.1) | Accepted; test on the whole network in T-204 |
 | D12 | Missed rewards are counted only when a pattern was found, against the lowest rate shown | Otherwise an ordinary raise would be shown as a loss | Network median as reference | Accepted |
 | D13 | Keep to the public RPC's own per-method limits with a shared sliding window | Waiting for "too many requests" costs more time than not causing it | Only fixed spacing | Accepted. `getTransaction` is evenly spaced: bursts of 10 gave 36 refusals and 65 s, spacing none and 28 s |
+| D14 | Wallet identity uses `sunren.network` for now | The owner controls it; `github.com` is not ours | A separate domain | Temporary (owner, 2026-12-24) |

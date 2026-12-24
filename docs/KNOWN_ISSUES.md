@@ -22,7 +22,7 @@ Development version 1.1.0 (branch `stake-health-v2`, test build only). The publi
 
 | ID | Issue | Plan |
 |---|---|---|
-| H7 | The wallet is told the app is `https://github.com` | Needs the owner's domain |
+| H7 | The wallet is told the app's site is `https://sunren.network`, a temporary choice: the page and icon there are not about this app, and the domain does not confirm the app (no `assetlinks.json`) | Own page, icon and `assetlinks.json` before the dApp Store |
 | M2 | An alert is marked as seen before it is posted, so it can be lost | V1.2, T-202 |
 | M5 | Reports show when they were updated, but nothing shows when the background check last succeeded | V1.2, T-202 |
 | M6 | The RPC's network is checked by genesis hash and malformed answers are handled; response size is not limited | V1.2 |
