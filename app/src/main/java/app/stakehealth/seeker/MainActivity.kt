@@ -17,6 +17,7 @@ import app.stakehealth.seeker.data.RetryPolicy
 import app.stakehealth.seeker.data.Repository
 import app.stakehealth.seeker.data.SolanaRpc
 import app.stakehealth.seeker.data.StakeActions
+import app.stakehealth.seeker.data.ValidatorDirectory
 import app.stakehealth.seeker.data.recommendedClient
 import app.stakehealth.seeker.ui.PrefsSettingsStore
 import app.stakehealth.seeker.ui.StakeHealthApp
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity(), WalletSigner {
                     watch = PrefsWatchStore(applicationContext),
                     onWatchChanged = { any -> WatchScheduler.sync(applicationContext, any) },
                     txFor = { url -> StakeActions(SolanaRpc(url, client)) },
+                    directoryFor = { url -> ValidatorDirectory(SolanaRpc(url, client), cache) },
                     genesisOf = { url -> SolanaRpc(url, client, retry = RetryPolicy(maxRetries = 1)).getGenesisHash() },
                 )
             }
@@ -77,7 +79,7 @@ class MainActivity : ComponentActivity(), WalletSigner {
 
     override fun onResume() {
         super.onResume()
-        vm.reloadWatch()
+        vm.onResume()
     }
 
     /** Only public addresses: enough to reopen the same report if Android stops the app in the background. */

@@ -110,6 +110,16 @@ class LiveSmokeTest {
         assertTrue("pattern ${c.pattern}", c.pattern?.confirmedByPayout == true)
     }
 
+    @Test fun validatorNames() = runBlocking {
+        live()
+        val rpc = SolanaRpc(rpcUrl, recommendedClient())
+        val t0 = System.nanoTime()
+        val d = ValidatorDirectory(rpc, null).load()
+        println("directory: ${d.entries.size} validators, ${d.names.size} with a name, ${(System.nanoTime() - t0) / 1_000_000} ms")
+        println("found: " + d.search("cogent").map { it.name to it.vote })
+        assertTrue(d.names.size > d.entries.size / 2)
+    }
+
     private fun print(v: ValidatorEntry) {
         val c = v.commission
         println("validator ${v.vote}: shown ${c?.displayedBps} charged ${c?.payouts?.map { "${it.epoch}:${it.chargedBps}" }} next ${c?.currentEpochBps}/${c?.nextEpochBps} changes ${v.history?.changes?.size} error=${v.error}")

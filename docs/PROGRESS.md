@@ -27,7 +27,10 @@ Statuses: TODO, IN_PROGRESS, BLOCKED, IMPLEMENTED, VERIFIED, DONE.
 | V1.2-2 Interrupted signing, rotation | High | IMPLEMENTED | M8 | `ui/StakeHealthViewModel.kt`, `MainActivity.kt` | Unit tests | Not on a device | Device test |
 | V1.2-3 Accounts created by a split | Medium | IMPLEMENTED | N1 | `data/Repository.kt`, `core/Rewards.kt` | Unit tests; live run | First 10 unpaid accounts of a wallet | - |
 | V1.2-4 Disclosure of the SUNREN link | High | DONE | README and Settings | `README.md`, `strings.xml` | - | - | - |
-| V1.2-5 New design, five tabs | High | TODO | Mock-up first | - | - | - | Owner approves the mock-up |
+| V1.2-5 New design, five tabs | High | IMPLEMENTED | Home, Validators, Rewards, Alerts, Settings; mock-up approved by the owner | `ui/` | Every tab is drawn in `ScreensTest`; the pictures were looked at | Not on a device. No animations or haptics yet | Device test |
+| V1.2-6 Hide amounts and wallet addresses | High | IMPLEMENTED | Also in notifications; signing screens always show everything | `ui/Privacy.kt` | Home, Rewards, Report and Alerts are searched for personal values | Validator addresses stay visible | - |
+| V1.2-7 Validator names and search | High | VERIFIED | Names from the config program, weekly | `data/Directory.kt` | Unit tests; live: 690 validators, 524 names, 0.4 s | Names are self-declared; the screen says so | - |
+| V1.2-8 Not in this step | Medium | TODO | Comparison of validators, MEV commission, network median, history beyond 4 epochs, score 2.0, demo mode | - | - | - | T-204, T-205, T-301 |
 
 ## Measurements (T-122)
 

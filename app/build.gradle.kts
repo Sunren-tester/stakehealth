@@ -56,6 +56,7 @@ android {
     }
 
     testOptions {
+        unitTests.isIncludeAndroidResources = true // screens are drawn in tests (ScreensTest)
         unitTests.all {
             // The live smoke test (LiveSmokeTest) runs only with STAKEHEALTH_LIVE=1; make the env an
             // input so toggling it re-runs the task instead of reporting it up to date.
@@ -111,4 +112,10 @@ dependencies {
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
+    // Draws the screens without a phone or emulator.
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
+    testImplementation(platform("androidx.compose:compose-bom:2024.09.00"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

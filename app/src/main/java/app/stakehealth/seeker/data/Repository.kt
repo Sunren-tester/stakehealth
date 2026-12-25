@@ -660,18 +660,6 @@ class Repository(
             null
         }
 
-    private suspend fun <T> runCatchingRpc(f: suspend () -> T): Result<T> =
-        try {
-            Result.success(f())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: RpcError) {
-            Result.failure(e)
-        } catch (e: RuntimeException) {
-            // JSONException, ClassCastException, bad Base64: the server sent something else than documented.
-            Result.failure(RpcError.Network("unexpected answer from the RPC", e))
-        }
-
     /** Non-fatal problems collected from parallel coroutines. */
     private class Warnings {
         private val items = mutableListOf<String>()
@@ -682,3 +670,16 @@ class Repository(
 
 /** Token-2022 NFTs checked for Seeker Genesis Token membership (getMultipleAccounts batches of 100). */
 private const val MAX_GENESIS_CANDIDATES = 300
+
+/** An RPC failure or a malformed answer as a [Result]; cancellation passes through. */
+internal suspend fun <T> runCatchingRpc(f: suspend () -> T): Result<T> =
+    try {
+        Result.success(f())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: RpcError) {
+        Result.failure(e)
+    } catch (e: RuntimeException) {
+        // JSONException, ClassCastException, bad Base64: the server sent something else than documented.
+        Result.failure(RpcError.Network("unexpected answer from the RPC", e))
+    }

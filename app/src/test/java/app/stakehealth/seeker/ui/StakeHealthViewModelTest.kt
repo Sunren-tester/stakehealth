@@ -203,7 +203,7 @@ class StakeHealthViewModelTest {
     }
 
     @Test fun rpcSettingsValidateAndPersistAndAreUsedForTheNextCheck() = runTest(dispatcher) {
-        vm.openSettings()
+        vm.selectTab(Screen.Settings)
         assertEquals(Screen.Settings, st.screen)
         vm.onRpcInputChange("http://insecure.example.com")
         vm.saveRpc()
@@ -222,7 +222,7 @@ class StakeHealthViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf("https://rpc.example.com/?api-key=k"), urls)
 
-        vm.openSettings()
+        vm.selectTab(Screen.Settings)
         vm.resetRpc()
         assertEquals(DEFAULT_RPC_URL, store.rpcUrl)
     }
@@ -392,5 +392,75 @@ class StakeHealthViewModelTest {
             ),
             warnings = emptyList(),
         )
+    }
+
+    /** A store with a wallet on Home. */
+    private class HomeStore(override var mainWallet: String?) : SettingsStore {
+        override var recent = emptyList<String>()
+        override var rpcUrl = DEFAULT_RPC_URL
+        override var hidden = false
+    }
+
+    private var now = 1_000_000_000L
+    private fun homeVm(home: HomeStore) = StakeHealthViewModel(sourceFor = { source }, store = home, work = dispatcher, clock = { now })
+    private val UiState.homeWallet get() = (main as ReportState.Ready).report.wallet
+
+    @Test fun walletOnHomeLoadsAtStartWithoutLeavingHome() = runTest(dispatcher) {
+        source.queue += { a, _ -> CheckResult.Wallet(report(a)) }
+        val v = homeVm(HomeStore(WALLET))
+        advanceUntilIdle()
+        assertEquals(WALLET, v.state.value.homeWallet)
+        assertEquals(listOf(Screen.Home), v.state.value.stack)
+        // Recent enough: changing tabs reads nothing again; later it does.
+        v.selectTab(Screen.Rewards)
+        advanceUntilIdle()
+        assertEquals(1, source.calls.size)
+        now += 11 * 60_000
+        source.queue += { a, _ -> CheckResult.Wallet(report(a)) }
+        v.selectTab(Screen.Home)
+        advanceUntilIdle()
+        assertEquals(2, source.calls.size)
+    }
+
+    @Test fun anotherAddressDoesNotReplaceTheWalletOnHome() = runTest(dispatcher) {
+        source.queue += { a, _ -> CheckResult.Wallet(report(a)) }
+        val v = homeVm(HomeStore(WALLET))
+        advanceUntilIdle()
+        source.queue += { a, _ -> CheckResult.Vote(validatorReport(a)) }
+        v.selectTab(Screen.Validators)
+        v.check(VOTE)
+        advanceUntilIdle()
+        assertEquals(listOf(Screen.Validators, Screen.Validator(VOTE)), v.state.value.stack)
+        assertEquals(WALLET, v.state.value.homeWallet)
+        assertTrue(v.back())
+        assertEquals(Screen.Validators, v.state.value.screen)
+        v.openMainReport()
+        assertEquals(WALLET, (v.state.value.report as ReportState.Ready).report.wallet)
+        assertEquals(2, source.calls.size)
+    }
+
+    @Test fun backFromATabLeadsToHomeFirst() = runTest(dispatcher) {
+        vm.selectTab(Screen.Rewards)
+        assertTrue(vm.back())
+        assertEquals(Screen.Home, st.screen)
+        assertFalse(vm.back())
+    }
+
+    @Test fun walletOnHomeCanBeRemovedAndStaysRemoved() = runTest(dispatcher) {
+        source.queue += { a, _ -> CheckResult.Wallet(report(a)) }
+        val home = HomeStore(WALLET)
+        val v = homeVm(home)
+        advanceUntilIdle()
+        v.selectTab(Screen.Settings)
+        v.setMainWallet(null)
+        assertEquals("", home.mainWallet)
+        assertNull(homeVm(home).state.value.mainWallet)
+        assertEquals(ReportState.Idle, v.state.value.main)
+    }
+
+    @Test fun hidingAmountsIsRemembered() = runTest(dispatcher) {
+        val home = HomeStore(null)
+        homeVm(home).toggleHidden()
+        assertTrue(home.hidden && homeVm(home).state.value.hidden)
     }
 }

@@ -56,6 +56,10 @@ This shows what was set and what was paid. It does not show why, and we make no 
 Stake Health compares what was charged with what is shown.
 
 ## Features
+- **Your wallet on Home.** Score, risks, total stake, last reward, a 30-day estimate and the state of the background check.
+  Five tabs: Home, Validators, Rewards, Alerts, Settings (1.2.0).
+- **Hide amounts.** One tap masks balances, rewards and wallet addresses, also in notifications.
+- **Find a validator by name.** Names come from the chain; validators choose them themselves, so the address is always shown.
 - **Check any address.** Paste a wallet to see its stake accounts, or paste a validator vote address to check that
   validator alone. No wallet app is needed for this.
 - **Connect wallet (MWA).** One authorize call reads your public key. Connecting signs nothing.
@@ -173,7 +177,7 @@ epoch, and at least 2 raises of that size.
 ```
  Seeker phone (everything runs here)
  +---------------------------------------------------------+
- | ui/ (Compose): Home, Report, Validator, Settings, epoch |
+ | ui/ (Compose): Home, Validators, Rewards, Alerts, ...   |
  |        |                        ^                       |
  |        v                        | local notifications   |
  | ViewModel                 watch/ (WorkManager, hourly)  |

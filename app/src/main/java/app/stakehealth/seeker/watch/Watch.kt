@@ -35,6 +35,7 @@ import app.stakehealth.seeker.data.recommendedClient
 import app.stakehealth.seeker.ui.PrefsSettingsStore
 import app.stakehealth.seeker.ui.Texts
 import app.stakehealth.seeker.ui.UiText
+import app.stakehealth.seeker.ui.withoutAddress
 import kotlinx.coroutines.CancellationException
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
@@ -103,8 +104,9 @@ class WatchWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
     private fun deliver(store: WatchStore) {
         val now = System.currentTimeMillis()
         val state = store.update { AlertPolicy.expire(it, now) }
+        val hidden = PrefsSettingsStore(applicationContext).hidden
         for (r in AlertPolicy.due(state, now, ZoneId.systemDefault())) {
-            if (Notifier.post(applicationContext, r.alert.after(now - r.atMs))) store.update { AlertPolicy.markPosted(it, r.alert.key) }
+            if (Notifier.post(applicationContext, r.alert.after(now - r.atMs), hidden)) store.update { AlertPolicy.markPosted(it, r.alert.key) }
         }
     }
 }
@@ -131,13 +133,13 @@ object Notifier {
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
 
     /** True when Android accepted the notification. */
-    fun post(context: Context, alert: Alert): Boolean {
+    fun post(context: Context, alert: Alert, hidden: Boolean = false): Boolean {
         val id = alert.key.hashCode()
         val open = Intent(context, MainActivity::class.java)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EXTRA_ADDRESS, alert.address)
         val pi = PendingIntent.getActivity(context, id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return show(context, id, context.resolve(Texts.alertTitle(alert)), context.resolve(Texts.alertBody(alert)), pi)
+        return show(context, id, context.resolve(Texts.alertTitle(alert)), context.resolve(Texts.alertBody(if (hidden) alert.withoutAddress() else alert)), pi)
     }
 
     /** A sample notification, so the user can see that alerts get through. */

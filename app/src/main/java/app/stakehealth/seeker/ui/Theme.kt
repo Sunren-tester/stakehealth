@@ -23,15 +23,22 @@ object Palette {
     val BannerBg = Color(0xFF5C1518)
 }
 
+/** Graphite surfaces, mint for actions, violet as a quiet accent. Yellow and red are kept for warnings. */
 private val Scheme = darkColorScheme(
-    primary = Color(0xFF14F195),
+    primary = Color(0xFF4ADEA8),
     onPrimary = Color(0xFF00281A),
-    secondary = Color(0xFF9945FF),
-    background = Color(0xFF0E1014),
-    surface = Color(0xFF0E1014),
-    surfaceVariant = Color(0xFF1B1F27),
-    surfaceContainer = Color(0xFF171A21),
-    surfaceContainerHigh = Color(0xFF1E222B),
+    primaryContainer = Color(0xFF12402F),
+    onPrimaryContainer = Color(0xFFB6F5DC),
+    secondary = Color(0xFFB79CFF),
+    onSecondary = Color(0xFF23124F),
+    secondaryContainer = Color(0xFF2F2850),
+    onSecondaryContainer = Color(0xFFE3D9FF),
+    background = Color(0xFF101214),
+    surface = Color(0xFF101214),
+    surfaceVariant = Color(0xFF2A2E33),
+    surfaceContainer = Color(0xFF171A1D),
+    surfaceContainerHigh = Color(0xFF1D2125),
+    outlineVariant = Color(0xFF3A4047),
     error = Palette.Bad,
 )
 

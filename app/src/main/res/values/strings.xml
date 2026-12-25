@@ -4,7 +4,6 @@
 
     <!-- Common -->
     <string name="action_back">Back</string>
-    <string name="action_settings">Settings</string>
     <string name="action_refresh">Refresh</string>
     <string name="action_retry">Retry</string>
     <string name="action_edit_address">Change address</string>
@@ -271,7 +270,7 @@
     <string name="alert_test_body">Alerts from Stake Health reach this phone.</string>
     <string name="alerts_raise_title">Notify about commission raises</string>
     <string name="alerts_raise_any">Every raise</string>
-    <string name="alerts_raise_from">%1$d points or more</string>
+    <string name="alerts_raise_from">%1$d+ points</string>
     <string name="alerts_raise_note">Several small raises in a row are added up. Smaller ones still appear in the list below.</string>
     <string name="alerts_offline">Notify when a validator goes offline</string>
     <string name="alerts_quiet">Quiet hours, %1$d:00 to %2$d:00</string>
@@ -289,4 +288,76 @@
     <string name="interrupted_check">Check my wallet</string>
     <string name="interrupted_dismiss">Dismiss</string>
     <string name="settings_disclosure">Stake Health is made by the operator of the SUNREN validator. SUNREN is scored by the same public rules as everyone else.</string>
+    <!-- Tabs, Home, Validators, Rewards -->
+    <string name="tab_home">Home</string>
+    <string name="tab_validators">Validators</string>
+    <string name="tab_rewards">Rewards</string>
+    <string name="not_available">Not available</string>
+    <string name="action_hide_amounts">Hide amounts</string>
+    <string name="action_show_amounts">Show amounts</string>
+    <string name="home_value">≈ %1$s in total</string>
+    <string name="home_last_epoch">Last epoch</string>
+    <string name="home_month">30 days, estimate</string>
+    <string name="home_skr">Staked SKR</string>
+    <string name="home_open_report">Open full report</string>
+    <string name="home_next_reward">Rewards of epoch %1$d are paid in %2$s</string>
+    <string name="home_monitoring">Background check</string>
+    <string name="home_monitoring_off">Off. Turn it on to be told when a validator goes offline or raises its commission.</string>
+    <string name="home_checking">Still checking…</string>
+    <string name="home_no_risks">No problems found.</string>
+    <string name="home_score_note">Average of your accounts, weighted by stake</string>
+    <string name="home_details">Details</string>
+    <string name="home_all_risks">Show all %1$d</string>
+    <plurals name="home_risks">
+        <item quantity="one">%1$d validator to look at</item>
+        <item quantity="other">%1$d validators to look at</item>
+    </plurals>
+    <string name="home_connect_to_sign">Connect wallet to sign or unstake</string>
+    <string name="home_check_first">Check an address</string>
+    <string name="home_check_title">Check another address</string>
+    <string name="band_good">Healthy</string>
+    <string name="band_fair">Needs attention</string>
+    <string name="band_bad">At risk</string>
+    <string name="score_description">Score %1$d of 100</string>
+    <string name="report_use_as_main">Show this wallet on Home</string>
+    <string name="validator_name">Name (published by the validator, not verified)</string>
+    <string name="search_label">Name or address</string>
+    <string name="search_clear">Clear</string>
+    <string name="search_failed">The validator list could not be read. You can still paste a full address.</string>
+    <string name="search_nothing">No validator found.</string>
+    <string name="search_check_address">Check %1$s</string>
+    <string name="search_stake">%1$s SOL staked</string>
+    <string name="search_note">Validators choose their own names; anyone can use any name. Compare the address. Order: names that start with your text, then larger stake.</string>
+    <string name="validators_own">Your validators</string>
+    <string name="validators_watched">Watched</string>
+    <string name="validators_no_wallet">Connect a wallet or check an address on Home first.</string>
+    <string name="validators_none">This wallet has no active stake.</string>
+    <string name="card_shown">Shown</string>
+    <string name="card_charged">Charged</string>
+    <string name="card_pattern">Repeatedly showed less than it charged</string>
+    <plurals name="rewards_title">
+        <item quantity="one">Received in the last epoch</item>
+        <item quantity="other">Received in the last %1$d epochs</item>
+    </plurals>
+    <string name="rewards_usd_today">≈ %1$s at today\'s price</string>
+    <string name="rewards_mev_note">SOL per epoch, from payout records. MEV tips are not included.</string>
+    <string name="rewards_bar">Epoch %1$d: %2$s SOL</string>
+    <string name="rewards_estimates">Estimates</string>
+    <string name="rewards_rate">Yearly rate, without MEV</string>
+    <string name="rewards_missed_total">Missed in these epochs</string>
+    <string name="rewards_risk_total">At risk per epoch</string>
+    <string name="rewards_none_found">None found</string>
+    <string name="rewards_estimates_note">Calculated from the average of the epochs above and the present epoch length. Real rewards change with the network. \"Missed\" compares with the lowest commission a validator showed. \"At risk\" is a forecast, not a loss.</string>
+    <string name="rewards_by_account">By stake account</string>
+    <string name="settings_wallet">Wallet on Home</string>
+    <string name="settings_wallet_none">None. Connect a wallet on Home, or open the report of an address and choose \"Show this wallet on Home\".</string>
+    <string name="settings_wallet_remove">Remove from Home</string>
+    <string name="settings_hide">Hide amounts and wallet addresses</string>
+    <string name="settings_hide_note">Also in notifications. Signing screens always show everything.</string>
+    <string name="settings_score_title">How the score works</string>
+    <string name="settings_score_body" formatted="false">Each stake account starts at 100.\n• Offline or unlisted validator: 0.\n• Voting below 95% of the median: up to −40.\n• No reward for an epoch it was active in: −20.\n• One of the largest validators that together hold a third of the stake: −10.\n• Charged 50% or more: at most 40. Charged 90% or more, or repeatedly showed less than it charged: at most 10.\n• A coming raise to 50% or more: −30; by 10 points or more: −15.\nThe rules are the same for every validator.</string>
+    <string name="settings_privacy_title">Your data</string>
+    <string name="settings_privacy_body">Stake Health has no server and no accounts. Addresses you check are sent only to the Solana RPC above. CoinGecko and GeckoTerminal are asked for prices of the tokens you hold, without your address. Both see your IP address, as any website does. Reports and settings stay on this phone.</string>
+    <string name="settings_source">Source code and method on GitHub</string>
+    <string name="settings_source_url" translatable="false">https://github.com/Sunren-tester/stakehealth</string>
 </resources>

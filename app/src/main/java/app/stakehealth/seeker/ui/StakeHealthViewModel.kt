@@ -15,6 +15,8 @@ import app.stakehealth.seeker.core.WatchState
 import app.stakehealth.seeker.data.CheckResult
 import app.stakehealth.seeker.data.Confirmation
 import app.stakehealth.seeker.data.DeactivatePlan
+import app.stakehealth.seeker.data.Directory
+import app.stakehealth.seeker.data.DirectorySource
 import app.stakehealth.seeker.data.StakeTxSource
 import app.stakehealth.seeker.data.MemoryWatchStore
 import app.stakehealth.seeker.data.WatchSeed
@@ -42,6 +44,16 @@ interface SettingsStore {
     var recent: List<String>
     var rpcUrl: String
 
+    /** The wallet shown on Home, or null. An empty string means that the user removed it. */
+    var mainWallet: String?
+        get() = null
+        set(_) = Unit
+
+    /** Amounts and wallet addresses are masked on screen and in notifications. */
+    var hidden: Boolean
+        get() = false
+        set(_) = Unit
+
     /** The unstake transaction in progress, kept so that its result is found after the app was stopped. */
     var pendingTx: PendingTx?
         get() = null
@@ -60,6 +72,13 @@ class PrefsSettingsStore(context: Context) : SettingsStore {
         get() = p.getString(KEY_RPC, null) ?: DEFAULT_RPC_URL
         set(v) = p.edit().putString(KEY_RPC, v).apply()
 
+    override var mainWallet: String?
+        get() = p.getString(KEY_MAIN, null)
+        set(v) = p.edit().putString(KEY_MAIN, v).apply()
+    override var hidden: Boolean
+        get() = p.getBoolean(KEY_HIDDEN, false)
+        set(v) = p.edit().putBoolean(KEY_HIDDEN, v).apply()
+
     // commit(): the process may be stopped as soon as the wallet app opens.
     override var pendingTx: PendingTx?
         get() = p.getString(KEY_PENDING, null)?.split('\n')?.takeIf { it.size == 4 }?.let { (w, s, sig, h) ->
@@ -73,6 +92,8 @@ class PrefsSettingsStore(context: Context) : SettingsStore {
     private companion object {
         const val KEY_RECENT = "recent"
         const val KEY_RPC = "rpc_url"
+        const val KEY_MAIN = "main_wallet"
+        const val KEY_HIDDEN = "hidden"
         const val KEY_PENDING = "pending_tx"
     }
 }
@@ -82,6 +103,8 @@ sealed interface Screen {
     data object Report : Screen
     data class Validator(val vote: String) : Screen
     data object Settings : Screen
+    data object Validators : Screen
+    data object Rewards : Screen
 
     /** Background check, alert settings and the list of alerts. */
     data object Alerts : Screen
@@ -140,6 +163,16 @@ data class UiState(
     val rpcChecking: Boolean = false,
     val rpcSaved: Boolean = false,
     val report: ReportState = ReportState.Idle,
+    /** The user's own wallet, shown on Home, Validators and Rewards. */
+    val mainWallet: String? = null,
+    /** Its last report while [report] holds another address. */
+    val mainKept: ReportState = ReportState.Idle,
+    val hidden: Boolean = false,
+    /** All validators with their names; null until read. */
+    val directory: Directory? = null,
+    val directoryLoading: Boolean = false,
+    val directoryFailed: Boolean = false,
+    val search: String = "",
     val watch: WatchState = WatchState(),
     /** Set when the user tried to watch a sixth address. */
     val watchLimitHit: Boolean = false,
@@ -152,7 +185,26 @@ data class UiState(
     val interrupted: PendingTx? = null,
 ) {
     val screen: Screen get() = stack.last()
+
+    /** Report of [mainWallet]. */
+    val main: ReportState get() = if (mainWallet != null && report.address == mainWallet) report else mainKept
 }
+
+/** The bottom tabs. */
+val TABS = listOf(Screen.Home, Screen.Validators, Screen.Rewards, Screen.Alerts, Screen.Settings)
+
+/** The address a report belongs to. */
+val ReportState.address: String?
+    get() = when (this) {
+        is ReportState.Loading -> wallet
+        is ReportState.Ready -> report.wallet
+        is ReportState.Failed -> wallet
+        is ReportState.ValidatorReady -> validator.validator.vote
+        ReportState.Idle -> null
+    }
+
+/** A report older than this is read again when its tab is opened. */
+private const val MAIN_MAX_AGE_MS = 10 * 60_000L
 
 enum class WalletError { NO_WALLET, FAILED }
 
@@ -217,10 +269,19 @@ class StakeHealthViewModel(
     private val onWatchChanged: (Boolean) -> Unit = {},
     /** `getGenesisHash` of an RPC URL, asked before a custom URL is saved (null: not checked). */
     private val genesisOf: (suspend (rpcUrl: String) -> String)? = null,
+    /** Validator names and search (null: not available). */
+    private val directoryFor: ((rpcUrl: String) -> DirectorySource)? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
-        store.rpcUrl.let { UiState(recent = store.recent, rpcUrl = it, rpcInput = it, watch = watch.state) },
+        store.rpcUrl.let { url ->
+            val w = watch.state
+            UiState(
+                recent = store.recent, rpcUrl = url, rpcInput = url, watch = w, hidden = store.hidden,
+                // Before there was a wallet on Home, the first watched wallet is the best guess.
+                mainWallet = (store.mainWallet ?: w.entries.firstOrNull { it.kind == WatchKind.WALLET }?.address)?.ifEmpty { null },
+            )
+        },
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -229,6 +290,95 @@ class StakeHealthViewModel(
 
     init {
         store.pendingTx?.let(::resume)
+        if (_state.value.stack.size == 1) ensureMain()
+        directoryFor?.let { f ->
+            viewModelScope.launch {
+                val d = withContext(work) { f(_state.value.rpcUrl).saved() }
+                if (d != null) _state.update { if (it.directory == null) it.copy(directory = d) else it }
+            }
+        }
+    }
+
+    /** Reads the wallet on Home unless its report is recent or being read. */
+    private fun ensureMain() {
+        val st = _state.value
+        val wallet = st.mainWallet ?: return
+        when (val m = st.main) {
+            is ReportState.Loading -> return
+            is ReportState.Ready -> if (m.refreshing != null || m.updatedAtMs.let { it != null && clock() - it < MAIN_MAX_AGE_MS && m.refreshError == null }) return
+            else -> Unit
+        }
+        refreshMain(wallet)
+    }
+
+    /** Reads the wallet on Home again; what is shown stays until the answer is there. */
+    fun refreshMain() {
+        refreshMain(_state.value.mainWallet ?: return)
+    }
+
+    private fun refreshMain(wallet: String) {
+        useMain()
+        load(wallet, refresh = (_state.value.report as? ReportState.Ready)?.updatedAtMs != null)
+    }
+
+    /** Makes the wallet on Home the current report, so that its validators can be opened. */
+    private fun useMain() = _state.update { it.copy(report = it.main) }
+
+    fun openMainReport() {
+        useMain()
+        push(Screen.Report)
+    }
+
+    fun openMainValidator(vote: String) {
+        useMain()
+        push(Screen.Validator(vote))
+    }
+
+    fun toggleWatchMain() {
+        useMain()
+        toggleWatchWallet()
+    }
+
+    /** Puts [address] on Home; null removes the wallet from there. */
+    fun setMainWallet(address: String?) {
+        store.mainWallet = address.orEmpty()
+        _state.update { it.copy(mainWallet = address, mainKept = ReportState.Idle) }
+        if (_state.value.stack.size == 1) ensureMain()
+    }
+
+    fun toggleHidden() {
+        store.hidden = !_state.value.hidden
+        _state.update { it.copy(hidden = !it.hidden) }
+    }
+
+    fun selectTab(tab: Screen) {
+        val st = _state.value
+        // Work for another address ends when its screen is left.
+        if (st.stack.size > 1 && st.report.address != st.mainWallet) cancelLoad()
+        _state.update {
+            it.copy(stack = listOf(tab), watch = watch.state, rpcInput = it.rpcUrl, rpcProblem = null, rpcSaved = false)
+        }
+        if (tab == Screen.Home || tab == Screen.Validators || tab == Screen.Rewards) ensureMain()
+        if (tab == Screen.Validators) loadDirectory()
+    }
+
+    fun onSearchChange(s: String) = _state.update { it.copy(search = s) }
+
+    fun loadDirectory() {
+        val source = directoryFor?.invoke(_state.value.rpcUrl) ?: return
+        val st = _state.value
+        if (st.directoryLoading || (st.directory != null && clock() - st.directory.atMs < MAIN_MAX_AGE_MS)) return
+        _state.update { it.copy(directoryLoading = true, directoryFailed = false) }
+        viewModelScope.launch {
+            val d = try {
+                withContext(work) { source.load() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            _state.update { it.copy(directoryLoading = false, directoryFailed = d == null, directory = d ?: it.directory) }
+        }
     }
 
     /** After a restart: follows a sent transaction to its end, or tells the user that the wallet's answer was lost. */
@@ -267,30 +417,20 @@ class StakeHealthViewModel(
 
     /** Address on screen, to reopen after Android stopped the app; null on the first screen. */
     val openAddress: String?
-        get() = _state.value.takeIf { it.stack.size > 1 }?.let { st ->
-            when (val r = st.report) {
-                is ReportState.Loading -> r.wallet
-                is ReportState.Ready -> r.report.wallet
-                is ReportState.Failed -> r.wallet
-                is ReportState.ValidatorReady -> r.validator.validator.vote
-                ReportState.Idle -> null
-            }
-        }
+        get() = _state.value.takeIf { it.stack.size > 1 }?.report?.address
 
     /** Reopens what was on screen; does nothing when this view model still has its state. */
     fun restore(address: String?, wallet: String?) {
         val st = _state.value
-        if (st.report != ReportState.Idle || st.connectedWallet != null) return
+        if (st.stack.size > 1 && st.unstake == UnstakeState.Idle || st.connectedWallet != null) return
         if (wallet != null) _state.update { it.copy(connectedWallet = wallet) }
         if (address != null && st.unstake == UnstakeState.Idle) check(address)
     }
 
     /** The background check may have changed the watch list while the app was open. */
-    fun reloadWatch() = _state.update { it.copy(watch = watch.state) }
-
-    fun openAlerts() {
-        reloadWatch()
-        push(Screen.Alerts)
+    fun onResume() {
+        _state.update { it.copy(watch = watch.state) }
+        if (_state.value.stack.size == 1) ensureMain()
     }
 
     fun setAlertSettings(s: AlertSettings) {
@@ -312,7 +452,7 @@ class StakeHealthViewModel(
         _state.update {
             it.copy(
                 addressInput = a, addressInvalid = false, recent = recent,
-                stack = listOf(Screen.Home, Screen.Report),
+                stack = listOf(it.stack.first(), Screen.Report),
             )
         }
         load(a, refresh = false)
@@ -332,6 +472,7 @@ class StakeHealthViewModel(
 
     /** Mobile Wallet Adapter returned [address] (Base58): check it like a typed address. */
     fun onWalletConnected(address: String) {
+        if (_state.value.mainWallet == null) setMainWallet(address)
         _state.update {
             it.copy(
                 walletError = null,
@@ -514,17 +655,16 @@ class StakeHealthViewModel(
 
     fun openValidator(vote: String) = push(Screen.Validator(vote))
 
-    fun openSettings() {
-        _state.update { it.copy(rpcInput = it.rpcUrl, rpcProblem = null, rpcSaved = false) }
-        push(Screen.Settings)
-    }
-
-    /** Pops one screen; returns false when already at Home (let the system handle back). */
+    /** Pops one screen, then goes to Home; returns false when already there (let the system handle back). */
     fun back(): Boolean {
         val s = _state.value
-        if (s.stack.size <= 1) return false
+        if (s.stack.size <= 1) {
+            if (s.screen == Screen.Home) return false
+            selectTab(Screen.Home)
+            return true
+        }
         // Leaving the loaded/loading address for Home stops any work for it.
-        if (s.stack.size == 2) cancelLoad()
+        if (s.stack.size == 2 && (s.mainWallet == null || s.report.address != s.mainWallet)) cancelLoad()
         val leaving = s.screen
         _state.update { it.copy(stack = it.stack.dropLast(1)) }
         if (leaving is Screen.Unstake) {
@@ -535,6 +675,7 @@ class StakeHealthViewModel(
             }
             if (done?.outcome == Confirmation.Confirmed) refresh()
         }
+        if (_state.value.stack.size == 1) ensureMain()
         return true
     }
 
@@ -596,7 +737,14 @@ class StakeHealthViewModel(
         val gen = generation.incrementAndGet()
         _state.update { st ->
             val cur = st.report
+            // Another address takes the place of the wallet on Home: keep what is known about that one.
+            val kept = if (st.mainWallet != null && cur.address == st.mainWallet && wallet != st.mainWallet) {
+                (cur as? ReportState.Ready)?.copy(refreshing = null)?.takeIf { it.updatedAtMs != null } ?: ReportState.Idle
+            } else {
+                st.mainKept
+            }
             st.copy(
+                mainKept = kept,
                 report = when {
                     refresh && cur is ReportState.Ready -> cur.copy(refreshing = Progress(), refreshError = null)
                     refresh && cur is ReportState.ValidatorReady -> cur.copy(refreshing = Progress(), refreshError = null)
@@ -629,6 +777,7 @@ class StakeHealthViewModel(
             }
             if (generation.get() != gen) return@launch
             result.getOrNull()?.let(::refreshWatch)
+            if (result.isSuccess && _state.value.directory == null) loadDirectory()
             _state.update { st ->
                 result.fold(
                     onSuccess = { res -> st.show(res, running = false, updatedAtMs = clock()) },
@@ -651,7 +800,7 @@ class StakeHealthViewModel(
         else -> false
     }
 
-    /** Puts [res] on screen. The screen itself changes only on the first result, not while the user moves around. */
+    /** Puts [res] on screen. */
     private fun UiState.show(res: CheckResult, running: Boolean, updatedAtMs: Long?): UiState {
         val progress = when (val r = report) {
             is ReportState.Loading -> r.progress
@@ -663,13 +812,12 @@ class StakeHealthViewModel(
         return when (res) {
             is CheckResult.Wallet -> copy(
                 report = ReportState.Ready(res.report, progress, updatedAtMs = updatedAtMs),
-                stack = if (first) listOf(Screen.Home, Screen.Report) else stack,
                 proof = proofFor(this, res.report),
             )
             // A vote account opens the validator screen directly.
             is CheckResult.Vote -> copy(
                 report = ReportState.ValidatorReady(res.validator, progress, updatedAtMs = updatedAtMs),
-                stack = if (first) listOf(Screen.Home, Screen.Validator(res.validator.validator.vote)) else stack,
+                stack = if (first) stack.map { if (it == Screen.Report) Screen.Validator(res.validator.validator.vote) else it } else stack,
             )
         }
     }

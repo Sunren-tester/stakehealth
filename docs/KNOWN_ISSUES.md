@@ -42,6 +42,7 @@ Development versions 1.1.0 (test build) and 1.2.0 on branch `stake-health-v2`. T
 
 ## Limits by design
 
+- The 30-day estimate and the yearly rate use the average of at most 4 closed epochs, without MEV.
 - Checks run about hourly and Android can delay them. Delivery before a deadline is not guaranteed.
 - The history covers the last 25 transactions of the *current* withdraw authority. A pattern made with an earlier
   authority is not seen. The charged rate does not depend on this.

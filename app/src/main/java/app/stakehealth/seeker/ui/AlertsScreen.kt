@@ -131,7 +131,7 @@ private fun SettingsCard(s: AlertSettings, onChange: (AlertSettings) -> Unit) {
 
 /** The whole row is one switch, also for screen readers. */
 @Composable
-private fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = TouchTarget).toggleable(value = on, role = Role.Switch, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically,
@@ -143,8 +143,9 @@ private fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
 
 @Composable
 private fun AlertCard(r: AlertRecord, now: Long, onClick: () -> Unit) {
-    val alert = r.alert.after(now - r.atMs)
+    val alert = r.alert.after(now - r.atMs).let { if (LocalHidden.current) it.withoutAddress() else it }
     SectionCard(onClick = onClick) {
+        LocalNames.current[alert.vote]?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = Palette.Muted) }
         Text(Texts.alertTitle(alert).resolve(), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(Texts.alertBody(alert).resolve(), style = MaterialTheme.typography.bodyMedium)
         Text(stringResource(R.string.alerts_found, Format.ago(now - r.atMs)), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)

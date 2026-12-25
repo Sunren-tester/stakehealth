@@ -108,6 +108,7 @@ private fun ValidatorContent(
         }
         item {
             SectionCard {
+                LocalNames.current[vote]?.let { Field(stringResource(R.string.validator_name), it) }
                 Field(stringResource(R.string.validator_vote_account), vote, mono = true)
                 Field(stringResource(R.string.validator_withdrawer), v.voteAccount?.authorizedWithdrawer ?: stringResource(R.string.validator_unknown), mono = true)
                 Field(
@@ -125,7 +126,7 @@ private fun ValidatorContent(
                     },
                 )
                 v.info?.let { Field(stringResource(R.string.validator_total_stake), stringResource(R.string.sol_amount, Format.sol(it.activatedStake, 0))) }
-                yourStake?.let { Field(stringResource(R.string.validator_your_stake), stringResource(R.string.sol_amount, Format.sol(it))) }
+                yourStake?.let { Field(stringResource(R.string.validator_your_stake), personal(stringResource(R.string.sol_amount, Format.sol(it)))) }
                 OutlinedButton(
                     onClick = { openUrl(ctx, Format.solscanAccount(vote)) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget),

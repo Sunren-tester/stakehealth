@@ -28,7 +28,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.stakehealth.seeker.R
@@ -51,6 +50,7 @@ fun ReportScreen(
     watchLimitHit: Boolean = false,
     proof: ProofState = ProofState.None,
     signer: WalletSigner? = null,
+    mainWallet: String? = null,
 ) {
     when (state) {
         ReportState.Idle, is ReportState.ValidatorReady -> Unit
@@ -67,6 +67,7 @@ fun ReportScreen(
                 onSignProof = { signer?.let(vm::verifyWallet) },
                 canUnstake = { signer != null && vm.canUnstake(it.account) },
                 onUnstake = { vm.openUnstake(it.account.pubkey) },
+                onUseAsMain = if (mainWallet == state.report.wallet) null else { { vm.setMainWallet(state.report.wallet) } },
             )
         }
     }
@@ -75,7 +76,7 @@ fun ReportScreen(
 @Composable
 private fun LoadingView(wallet: String, progress: Progress, modifier: Modifier) {
     Column(modifier.fillMaxSize().padding(ScreenPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(R.string.loading_title, Format.shortAddress(wallet)), style = MaterialTheme.typography.headlineSmall)
+        Text(stringResource(R.string.loading_title, personal(Format.shortAddress(wallet))), style = MaterialTheme.typography.headlineSmall)
         ProgressBar(progress)
         progress.steps.forEachIndexed { i, s ->
             val current = i == progress.steps.lastIndex
@@ -127,6 +128,7 @@ private fun ReportContent(
     onSignProof: () -> Unit,
     canUnstake: (StakeEntry) -> Boolean,
     onUnstake: (StakeEntry) -> Unit,
+    onUseAsMain: (() -> Unit)?,
 ) {
     val r = state.report
     val ageMs = state.updatedAtMs?.let { System.currentTimeMillis() - it } ?: 0
@@ -134,6 +136,11 @@ private fun ReportContent(
         item { StatusLine(state.updatedAtMs, state.refreshing, state.refreshError) }
         items(banners(r)) { Banner(it.resolve()) }
         item { Header(r, ageMs) }
+        onUseAsMain?.let { use ->
+            item {
+                OutlinedButton(onClick = use, modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget)) { Text(stringResource(R.string.report_use_as_main)) }
+            }
+        }
         r.seeker?.let { sk -> item { SeekerCard(sk) } }
         if (proof != ProofState.None) item { ProofCard(proof, onSignProof) }
         item {
@@ -213,9 +220,9 @@ private fun Header(r: Report, ageMs: Long) {
     val total = Format.totalLamports(r)
     SectionCard {
         Text(stringResource(R.string.report_total_staked), style = MaterialTheme.typography.labelLarge, color = Palette.Muted)
-        Text(stringResource(R.string.sol_amount, Format.sol(total)), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text(personal(stringResource(R.string.sol_amount, Format.sol(total))), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Format.usdValue(total, r.solUsd)?.let {
-            Text(stringResource(R.string.report_usd_value, Format.usd(it)), style = MaterialTheme.typography.titleMedium)
+            Text(personal(stringResource(R.string.report_usd_value, Format.usd(it))), style = MaterialTheme.typography.titleMedium)
             CoinGeckoAttribution()
         }
         Spacer(Modifier.padding(top = 4.dp))
@@ -237,12 +244,11 @@ private fun StakeCard(s: StakeEntry, r: Report, onClick: (() -> Unit)?, onUnstak
     SectionCard(onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.sol_amount, Format.sol(s.lamports)), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text(personal(stringResource(R.string.sol_amount, Format.sol(s.lamports))), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Text(
-                    s.account.voter?.let { stringResource(R.string.report_validator, Format.shortAddress(it)) }
+                    s.account.voter?.let { stringResource(R.string.report_validator, validatorLabel(it)) }
                         ?: stringResource(R.string.report_not_delegated),
                     style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = FontFamily.Monospace,
                 )
                 if (s.account.voter != null) {
                     Text(Texts.commission(s.displayedBps, s.commission).resolve(), style = MaterialTheme.typography.bodyMedium)
@@ -278,8 +284,8 @@ private fun LstCard(h: LstHolding) {
     val symbol = h.symbol ?: h.name ?: Format.shortAddress(h.mint)
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("${Format.amount(h.amount)} $symbol", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            h.valueUsd?.let { Text(stringResource(R.string.report_lst_value, Format.usd(it)), style = MaterialTheme.typography.titleMedium) }
+            Text("${personal(Format.amount(h.amount))} $symbol", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            h.valueUsd?.let { Text(stringResource(R.string.report_lst_value, personal(Format.usd(it))), style = MaterialTheme.typography.titleMedium) }
         }
         Text(stringResource(R.string.report_lst_price_sol, symbol, Format.amount(h.priceInSol)), style = MaterialTheme.typography.bodyMedium)
         Text(
@@ -304,11 +310,11 @@ private fun SeekerCard(s: SeekerHoldings) {
         }
         if (s.skr.signum() > 0) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${Format.amount(s.skr, 2)} SKR", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                s.skrUsd?.let { Text(stringResource(R.string.report_lst_value, Format.usd(it)), style = MaterialTheme.typography.titleMedium) }
+                Text("${personal(Format.amount(s.skr, 2))} SKR", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                s.skrUsd?.let { Text(stringResource(R.string.report_lst_value, personal(Format.usd(it))), style = MaterialTheme.typography.titleMedium) }
             }
             if (s.skrStaked.signum() > 0) {
-                Text(stringResource(R.string.seeker_skr_staked, Format.amount(s.skrStaked, 2)), style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.seeker_skr_staked, personal(Format.amount(s.skrStaked, 2))), style = MaterialTheme.typography.bodyMedium)
             }
             s.skrPriceUsd?.let { Text(stringResource(R.string.seeker_skr_price, it.stripTrailingZeros().round(java.math.MathContext(4)).toPlainString()), style = MaterialTheme.typography.bodyMedium) }
             CoinGeckoAttribution()
@@ -318,8 +324,8 @@ private fun SeekerCard(s: SeekerHoldings) {
 
 /** What was received (fact), what the hidden rate cost (estimate), what comes next (forecast). */
 @Composable
-private fun RewardsBlock(w: StakeRewards, solUsd: BigDecimal?) {
-    fun sol(lamports: Long) = Format.amount(Format.lamportsToSol(lamports.toULong()), 6)
+internal fun RewardsBlock(w: StakeRewards, solUsd: BigDecimal?) {
+    @Composable fun sol(lamports: Long) = personal(Format.amount(Format.lamportsToSol(lamports.toULong()), 6))
     val actual = w.actual
     Text(
         if (actual == null) stringResource(R.string.rewards_unavailable)
@@ -330,7 +336,7 @@ private fun RewardsBlock(w: StakeRewards, solUsd: BigDecimal?) {
         val usd = Format.usdValue(missed.toULong(), solUsd)
         Text(
             pluralStringResource(R.plurals.rewards_missed, w.missedEpochs, w.missedEpochs, sol(missed)) +
-                (usd?.let { " " + stringResource(R.string.rewards_missed_usd, Format.usd(it)) } ?: ""),
+                (usd?.let { " " + stringResource(R.string.rewards_missed_usd, personal(Format.usd(it))) } ?: ""),
             style = MaterialTheme.typography.bodyMedium, color = Palette.Bad,
         )
         if (usd != null) CoinGeckoAttribution()
